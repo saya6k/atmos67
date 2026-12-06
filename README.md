@@ -306,6 +306,7 @@ Vero V 실기 없이 만들었습니다.
 - `tests/send.rs`는 송출기를 띄워 멀티캐스트를 받습니다. 송출기는 시작하자마자 무음을 보내므로, 패킷을 기다리기 전에 쌓인 것을 비웁니다.
 - `tests/calibrate.rs`(`--ignored`, 몇 분)는 송출기의 RTP를 가짜 방이 받아 마이크로 쓰고, SECS 2R이 설계한 보정이 그 방을 되돌리는지 봅니다. 송출기가 측정을 거부하면(루프가 밀림) 5번까지 다시 잽니다.
 - **VM에서 돌릴 때.** Apple `container` machine에서는 멀티캐스트를 컨테이너 네트워크로 내보내면 송출이 수백 ms씩 멈춰 측정이 매번 거부됐습니다. 시험 바이너리를 `cargo test --release --test calibrate --no-run`으로 만든 뒤, `docker run --network none --cap-add NET_ADMIN …` 안에서 `ip link set lo multicast on; ip route add 224.0.0.0/4 dev lo`를 하고 바이너리를 `--ignored`로 직접 실행하면 멀티캐스트가 루프백에만 돕니다. 네트워크가 없으면 rustup이 툴체인을 받지 못하므로 빌드는 네트워크가 있는 컨테이너에서 합니다. VM을 오래 켜 두면 대기 시간이 크게 늘어서, 다시 시작하는 편이 낫습니다.
+- **Mac의 docker(socktainer)에서 돌릴 때(2026-12-07).** 위의 루프백 경로를 두면 `tests/send.rs`가 패킷을 하나도 받지 못합니다. 경로 없이 기본 네트워크로 돌리면 통과합니다. 보정 E2E는 socktainer에서 돌려 보지 않았습니다. 컨테이너 메모리 기본 한도(1 GiB)로는 빌드가 스왑에 갇히므로 `-m 6g`처럼 늘립니다.
 
 ## 성능
 

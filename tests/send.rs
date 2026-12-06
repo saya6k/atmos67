@@ -72,7 +72,12 @@ fn drain(rtp: &UdpSocket) {
 
 /// Feeds `input` to `child` and collects its streams, told apart by payload
 /// size: `sizes[i]` is the channel count of stream `i`.
-fn receive(ports: Ports, mut child: Child, sizes: &[usize], input: &[f32]) -> Received {
+fn receive(ports: Ports, child: Child, sizes: &[usize], input: &[f32]) -> Received {
+    receive_packets(ports, child, sizes, input, PACKETS)
+}
+
+/// As `receive`, waiting for `packets` packets with audio in each stream.
+fn receive_packets(ports: Ports, mut child: Child, sizes: &[usize], input: &[f32], packets: usize) -> Received {
     let Ports { rtp, sap } = ports;
 
     drain(&rtp);
@@ -82,7 +87,7 @@ fn receive(ports: Ports, mut child: Child, sizes: &[usize], input: &[f32]) -> Re
 
     let mut streams = vec![Vec::new(); sizes.len()];
     let mut packet = [0u8; 2048];
-    while streams.iter().any(|stream| stream.len() < PACKETS) {
+    while streams.iter().any(|stream| stream.len() < packets) {
         let (n, _) = rtp.recv_from(&mut packet).expect("sender stopped early");
         let packet = &packet[..n];
         assert_eq!(packet[..2], [0x80, 98]);
@@ -286,6 +291,47 @@ fn sends_the_frames_marked_pcm_without_its_volume() {
         .flat_map(|(n, frame)| frame.iter().map(move |s| if n < switch { s * 0.1 } else { *s }))
         .collect();
     check(&received, &[8, 4], &expected, 1);
+}
+
+#[test]
+fn marks_pcm_frames_where_the_corrections_latency_puts_them() {
+    let _ports = PORTS.lock().unwrap_or_else(|e| e.into_inner());
+    let folder = std::env::temp_dir().join(format!("atmos67-latency-{}", std::process::id()));
+    write_design(&folder);
+    // A correction whose filters delay the sound by 96 frames, and say so.
+    let manifest = folder.join("secs-design.json");
+    let mut design: serde_json::Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    design["latency_ms"] = 2.0.into();
+    std::fs::write(&manifest, design.to_string()).unwrap();
+    let config = folder.join("configs/design.yml");
+    let text = std::fs::read_to_string(&config).unwrap()
+        .replace("filters:\n", "filters:\n  late: {\"type\": \"Delay\", \"parameters\": {\"delay\": 96, \"unit\": \"samples\"}}\n")
+        + "  - {\"type\": \"Filter\", \"channels\": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], \"names\": [\"late\"]}\n";
+    std::fs::write(&config, text).unwrap();
+    let first = Ipv4Addr::new(239, 69, 67, 216);
+    let ports = listen(first, 2);
+    let child = spawn(first, &["--dsp", folder.to_str().unwrap(), "--volume", "-20", "--pcm-channel"]);
+    let input = input();
+    let switch = PACKETS * 48 / 2 + 7;
+    let marked: Vec<f32> = input
+        .as_chunks::<CHANNELS>().0.iter()
+        .enumerate()
+        .flat_map(|(n, frame)| frame.iter().copied().chain([if n < switch { 0.0 } else { 1.0 }]))
+        .collect();
+    // The first two packets are the delay's silence.
+    let received = receive_packets(ports, child, &[8, 4], &marked, PACKETS - 2);
+    // Each frame keeps the volume its own mark gives, 96 frames later.
+    let expected: Vec<f32> = input
+        .as_chunks::<CHANNELS>().0.iter()
+        .take(PACKETS * 48 - 96)
+        .enumerate()
+        .flat_map(|(n, f)| {
+            let gain = if n < switch { 0.1 } else { 1.0 };
+            [f[0], f[1], f[2], f[6], f[7], f[4], f[5], f[8], f[9], f[10], f[11], f[3] * 0.5].map(|s| s * gain)
+        })
+        .collect();
+    check(&received, &[8, 4], &expected, 1);
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 #[test]
