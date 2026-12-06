@@ -358,8 +358,10 @@ fn speaker(layout: &Layout, name: &str) -> Option<usize> {
 fn fold(layout: &Layout, name: &str, bed: &[&str]) -> Option<Vec<(usize, f32)>> {
     let direction = nominal_direction(name)?;
     let closeness = |index: usize| dot(layout.speakers[index].direction, direction);
+    // Only speakers the rules cannot place compete: a standard height or wide
+    // nearer than the fold's speaker is no reason to leave the standard downmix.
     let nearest = (0..layout.speakers.len())
-        .filter(|i| !layout.speakers[*i].lfe)
+        .filter(|i| !layout.speakers[*i].lfe && nominal_direction(&layout.speakers[*i].name).is_none())
         .map(closeness)
         .fold(f64::MIN, f64::max);
     let is_nearest = |index: usize| closeness(index) > nearest - EDGE_TOLERANCE;
@@ -615,6 +617,15 @@ mod tests {
         let (output, _) = mixed(&custom, &["FL", "FR", "SL", "SR"], &[0.0, 0.0, 1.0, 0.0]);
         assert!(output[2] > output[0] && output[1] == 0.0 && output[3] == 0.0, "{output:?}");
         assert!((power(&output) - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_nearer_height_speaker_does_not_stop_the_fold() {
+        // 3.0.2: the tops sit nearer the side surround than FL, but are
+        // standard speakers, so the standard downmix still applies.
+        let tops = layout(&[("FL", -30.0, 0.0), ("FR", 30.0, 0.0), ("FC", 0.0, 0.0), ("Ltm", -90.0, 45.0), ("Rtm", 90.0, 45.0)]);
+        let (output, _) = mixed(&tops, &["FL", "FR", "FC", "SL", "SR"], &[0.0, 0.0, 0.0, 1.0, 0.0]);
+        assert!((output[0] - FOLD).abs() < 1e-6 && output[1..].iter().all(|g| *g == 0.0), "{output:?}");
     }
 
     #[test]
