@@ -54,7 +54,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::aes67::CHANNELS_PER_STREAM;
-use crate::dsp::design::{Design, speaker};
+use crate::dsp::design::{BLOCK, Design, speaker};
 use crate::layout::canonical;
 
 const RATE: u64 = 48_000;
@@ -106,6 +106,9 @@ struct Stream {
     ssrc: u32,
     sequence: u16,
     sdp: String,
+    /// Whether the last packet failed to send, so that each change is
+    /// reported once per stream.
+    send_failed: bool,
 }
 
 /// `PACKET_FRAMES` interleaved frames, and which of them are plain PCM
@@ -228,6 +231,7 @@ pub fn run(channels_in: usize, names: &[String], config: &Config, design: Option
             ssrc: (nonce >> 16) as u32 ^ index as u32,
             sequence: 0,
             sdp: sdp(&name, session, source, address, map.len(), config),
+            send_failed: false,
         });
     }
 
@@ -292,7 +296,6 @@ pub fn run(channels_in: usize, names: &[String], config: &Config, design: Option
     let mut current = 1f32;
     let mut scaled = Vec::new();
     let mut playing = false;
-    let mut send_failed = false;
     // The least the queue held while playing in the current window.
     let (mut lowest, mut window) = (usize::MAX, 0u32);
     let mut next = ptp_samples(SystemTime::now());
@@ -393,8 +396,8 @@ pub fn run(channels_in: usize, names: &[String], config: &Config, design: Option
             if sent.is_err() {
                 status.send_errors.fetch_add(1, Ordering::Relaxed);
             }
-            if sent.is_err() != send_failed {
-                send_failed = sent.is_err();
+            if sent.is_err() != stream.send_failed {
+                stream.send_failed = sent.is_err();
                 match sent {
                     Err(error) => eprintln!("atmos67: cannot send RTP: {error}"),
                     Ok(_) => eprintln!("atmos67: sending RTP again"),
@@ -430,6 +433,12 @@ fn read_packets(
     // Whether each input frame not yet out of the design is PCM. The design
     // gives out frame for frame what it takes, a block at a time.
     let mut marks = VecDeque::new();
+    // The design's filters delay the sound past its block by the latency
+    // SECS 2R reports; the marks wait as long.
+    if let Some(design) = design.as_ref().filter(|_| pcm_channel) {
+        let filter_frames = ((design.latency_ms * RATE as f64 / 1000.0).round() as usize).saturating_sub(BLOCK);
+        marks.extend(std::iter::repeat_n(false, filter_frames));
+    }
     let mut taken = 0;
     while stdin.read_exact(&mut bytes).is_ok() {
         let mut input: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();

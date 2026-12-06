@@ -208,6 +208,9 @@ fn scratch(labels: &[String], settings: &Settings) -> Result<(serde_json::Value,
     };
 
     let mut filters = vec![format!("  headroom: {}", gain(HEADROOM_DB))];
+    if settings.order == 2 && !sends.is_empty() {
+        filters.push(r#"  invert: {"type": "Gain", "parameters": {"gain": 0.0, "inverted": true}}"#.to_string());
+    }
     let mut steps = vec![
         format!(
             r#"  - {{"type": "Filter", "channels": [{}], "names": ["headroom"]}}"#,
@@ -225,7 +228,11 @@ fn scratch(labels: &[String], settings: &Settings) -> Result<(serde_json::Value,
         }
         let position = mains.iter().position(|&m| m == main).expect("a main");
         steps.push(format!("  - {}", filter_step(position, &[&format!("hp_{name}")])));
-        steps.push(format!("  - {}", filter_step(mains.len() + index, &[&format!("lp_{name}")])));
+        // LR2 halves meet 180° apart and sum flat only with one inverted. The
+        // send is, so that the mains keep the polarity of uncrossed speakers.
+        let lp = format!("lp_{name}");
+        let send: &[&str] = if settings.order == 2 { &[&lp, "invert"] } else { &[&lp] };
+        steps.push(format!("  - {}", filter_step(mains.len() + index, send)));
         fork.push(vec![(main, 0.0)]);
     }
     let lfe_channel = fork.len();
@@ -306,32 +313,36 @@ mod tests {
 
     #[test]
     fn mains_and_subwoofers_sum_flat_across_the_crossover() {
-        let dir = folder("flat");
-        write(&dir, &labels(), None, &settings()).unwrap();
-        let manifest: serde_json::Value = serde_json::from_slice(&fs::read(dir.join("secs-design.json")).unwrap()).unwrap();
-        assert_eq!(manifest["outputs"].as_array().unwrap().len(), 13);
-        assert_eq!(manifest["outputs"][11], "SW1");
+        for order in [2, 4] {
+            let dir = folder(&format!("flat{order}"));
+            write(&dir, &labels(), None, &Settings { order, ..settings() }).unwrap();
+            let manifest: serde_json::Value = serde_json::from_slice(&fs::read(dir.join("secs-design.json")).unwrap()).unwrap();
+            assert_eq!(manifest["outputs"].as_array().unwrap().len(), 13);
+            assert_eq!(manifest["outputs"][11], "SW1");
 
-        let length = 1 << 16;
-        let out = responses(&dir, 0, length);
-        // FL, then both subwoofers, add up to a flat response 10 dB down.
-        let sum: Vec<f64> = (0..length).map(|n| out[0][n] + out[11][n] + out[12][n]).collect();
-        let bins = length / 2;
-        let hz = |bin: usize| bin as f64 * 48_000.0 / length as f64;
-        for (bin, db) in magnitude_db(&sum).iter().enumerate().take(bins) {
-            if (20.0..20_000.0).contains(&hz(bin)) {
-                assert!((db - HEADROOM_DB).abs() < 0.5, "{db} dB at {} Hz", hz(bin));
+            let length = 1 << 16;
+            let out = responses(&dir, 0, length);
+            // FL, then both subwoofers, add up to a flat response 10 dB down.
+            let sum: Vec<f64> = (0..length).map(|n| out[0][n] + out[11][n] + out[12][n]).collect();
+            let bins = length / 2;
+            let hz = |bin: usize| bin as f64 * 48_000.0 / length as f64;
+            for (bin, db) in magnitude_db(&sum).iter().enumerate().take(bins) {
+                if (20.0..20_000.0).contains(&hz(bin)) {
+                    assert!((db - HEADROOM_DB).abs() < 0.5, "order {order}: {db} dB at {} Hz", hz(bin));
+                }
             }
+            if order == 4 {
+                // FL keeps no bass and the subwoofers no treble.
+                let fl = magnitude_db(&out[0]);
+                let sub = magnitude_db(&out[11]);
+                let bin = |f: f64| (f * length as f64 / 48_000.0) as usize;
+                assert!(fl[bin(20.0)] < HEADROOM_DB - 40.0);
+                assert!(sub[bin(1000.0)] < HEADROOM_DB - 60.0);
+            }
+            // No other speaker plays FL.
+            assert!(out[1..11].iter().flatten().all(|s| s.abs() < 1e-12));
+            fs::remove_dir_all(dir).unwrap();
         }
-        // FL keeps no bass and the subwoofers no treble.
-        let fl = magnitude_db(&out[0]);
-        let sub = magnitude_db(&out[11]);
-        let bin = |f: f64| (f * length as f64 / 48_000.0) as usize;
-        assert!(fl[bin(20.0)] < HEADROOM_DB - 40.0);
-        assert!(sub[bin(1000.0)] < HEADROOM_DB - 60.0);
-        // No other speaker plays FL.
-        assert!(out[1..11].iter().flatten().all(|s| s.abs() < 1e-12));
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
