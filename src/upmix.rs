@@ -75,10 +75,19 @@ impl Upmix {
         Ok(())
     }
 
+    /// Frames currently buffered inside the filter, waiting for more input or
+    /// `finish`.
+    pub fn held(&self) -> u64 {
+        self.pushed.saturating_sub(self.produced)
+    }
+
     /// Plays out what the filter holds, so that as many frames have come out
     /// as went in, and starts over. The last ones come from silence.
     pub fn finish(&mut self, out: &mut Vec<f32>) -> Result<(), String> {
-        let owed = (self.pushed - self.produced) as usize;
+        let owed = self.held() as usize;
+        if owed == 0 {
+            return Ok(());
+        }
         let start = out.len();
         let silence = vec![0.0; 2 * LATENCY_FRAMES];
         // A hop of silence brings out a hop; a few more than needed, in case.

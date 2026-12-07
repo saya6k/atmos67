@@ -79,7 +79,13 @@ fn feed(fifo: &mut Option<File>, backlog: &mut Vec<u8>, path: &Path, bytes: &[u8
     let mut written = 0;
     for piece in backlog.chunks(4096) {
         match file.write(piece) {
-            Ok(_) => written += piece.len(),
+            Ok(0) => break,
+            Ok(n) => {
+                written += n;
+                if n < piece.len() {
+                    break;
+                }
+            }
             Err(e) if e.kind() == ErrorKind::WouldBlock => break,
             Err(_) => {
                 *fifo = None;
@@ -114,7 +120,7 @@ fn simulate(first: Ipv4Addr, mic: &Path, stop: &AtomicBool) {
         };
         let raw = u32::from_be_bytes(packet[4..8].try_into().unwrap());
         let timestamp = match last_raw {
-            None => u64::from(raw),
+            None => (1u64 << 32) + u64::from(raw),
             Some((prev_raw, prev_ts)) => prev_ts.wrapping_add_signed(i64::from(raw.wrapping_sub(prev_raw) as i32)),
         };
         last_raw = Some((raw, timestamp));
@@ -126,7 +132,7 @@ fn simulate(first: Ipv4Addr, mic: &Path, stop: &AtomicBool) {
                 let (delay, gain) = room(offset + channel);
                 // A packet later than the margin is lost, as a dropout would be.
                 let Some(index) = (timestamp + frame as u64 + delay as u64).checked_sub(start) else { continue };
-                let index = index as usize;
+                let Ok(index) = usize::try_from(index) else { continue };
                 if pending.len() <= index {
                     pending.resize(index + 1, 0.0);
                 }
@@ -135,7 +141,9 @@ fn simulate(first: Ipv4Addr, mic: &Path, stop: &AtomicBool) {
         }
         // Samples a packet behind the latest are final: both streams of
         // a timestamp arrive together, and delays only push sound later.
-        let ready = (latest.saturating_sub(start).saturating_sub(48) as usize).min(pending.len());
+        let ready = usize::try_from(latest.saturating_sub(start).saturating_sub(48))
+            .unwrap_or(usize::MAX)
+            .min(pending.len());
         let bytes: Vec<u8> = pending.drain(..ready).flat_map(f32::to_le_bytes).collect();
         feed(&mut fifo, &mut backlog, mic, &bytes);
         base = Some(start + ready as u64);

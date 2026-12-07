@@ -33,10 +33,15 @@ impl Joc {
             discontinuity: false,
             preroll: false,
         };
-        loop {
+        for _ in 0..64 {
             self.receive(out);
             match self.session.push_packet(packet) {
-                Ok(OpenJocStatus::OutputPending) => {}
+                Ok(OpenJocStatus::OutputPending) => {
+                    if self.receive(out) == 0 {
+                        self.flush(out);
+                        return Err("OpenJOC stalled on OutputPending".to_owned());
+                    }
+                }
                 Ok(_) => {
                     self.active = true;
                     self.receive(out);
@@ -49,6 +54,8 @@ impl Joc {
                 }
             }
         }
+        self.flush(out);
+        Err("OpenJOC exceeded OutputPending retries".to_owned())
     }
 
     /// Plays out the access unit the decoder holds back. Called when bursts
@@ -61,10 +68,12 @@ impl Joc {
         self.active = false;
     }
 
-    fn receive(&mut self, out: &mut Vec<f32>) {
+    fn receive(&mut self, out: &mut Vec<f32>) -> usize {
+        let before = out.len();
         while let Some(frame) = self.session.receive_frame() {
             out.extend_from_slice(&frame.interleaved_f32);
         }
+        out.len() - before
     }
 }
 

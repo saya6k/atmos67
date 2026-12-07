@@ -147,27 +147,41 @@ pub fn write(folder: &Path, labels: &[String], base: Option<&Path>, settings: &S
         }
     }
 
+    let existing_filters = existing_keys(&lines, "filters:");
     // Trims and delays go last, on the outputs.
     let mut filters = Vec::new();
     let mut steps = Vec::new();
     for (channel, role) in outputs.iter().enumerate() {
         let mut names = Vec::new();
         if let Some(db) = settings.trims.get(role).filter(|db| **db != 0.0) {
-            filters.push(format!("  trim_{role}: {}", gain(*db)));
-            names.push(format!("trim_{role}"));
+            let name = fresh_name(&format!("trim_{role}"), &existing_filters);
+            filters.push(format!("  {name}: {}", gain(*db)));
+            names.push(name);
         }
         if let Some(ms) = settings.delays.get(role).filter(|ms| **ms != 0.0) {
-            filters.push(format!("  delay_{role}: {}", delay(*ms)));
-            names.push(format!("delay_{role}"));
+            let name = fresh_name(&format!("delay_{role}"), &existing_filters);
+            filters.push(format!("  {name}: {}", delay(*ms)));
+            names.push(name);
         }
         if !names.is_empty() {
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
             steps.push(format!("  - {}", filter_step(channel, &names)));
         }
     }
-    let at = lines.iter().position(|l| l.starts_with("mixers:")).ok_or("configuration without mixers")?;
-    lines.splice(at..at, filters);
-    lines.extend(steps);
+    if !filters.is_empty() {
+        if let Some(at) = section_end(&lines, "filters:") {
+            lines.splice(at..at, filters);
+        } else {
+            let at = lines.iter().position(|l| l.starts_with("pipeline:")).unwrap_or(lines.len());
+            let mut block = vec!["filters:".to_string()];
+            block.extend(filters);
+            lines.splice(at..at, block);
+        }
+    }
+    if !steps.is_empty() {
+        let at = section_end(&lines, "pipeline:").ok_or("configuration without pipeline")?;
+        lines.splice(at..at, steps);
+    }
 
     let configs = folder.join("configs");
     fs::create_dir_all(&configs)?;
@@ -181,6 +195,40 @@ pub fn write(folder: &Path, labels: &[String], base: Option<&Path>, settings: &S
     fs::write(configs.join("design.yml"), lines.join("\n") + "\n")?;
     fs::write(folder.join("secs-design.json"), serde_json::to_string_pretty(&manifest)?)?;
     Ok(())
+}
+
+fn is_top_level(line: &str) -> bool {
+    !line.is_empty() && !line.starts_with(' ') && !line.starts_with('#')
+}
+
+fn section_end(lines: &[String], header: &str) -> Option<usize> {
+    let start = lines.iter().position(|l| l.starts_with(header))?;
+    let rest = &lines[start + 1..];
+    Some(start + 1 + rest.iter().position(|l| is_top_level(l)).unwrap_or(rest.len()))
+}
+
+fn existing_keys(lines: &[String], header: &str) -> Vec<String> {
+    let Some(start) = lines.iter().position(|l| l.starts_with(header)) else {
+        return Vec::new();
+    };
+    let end = section_end(lines, header).unwrap_or(lines.len());
+    lines[start + 1..end]
+        .iter()
+        .filter_map(|line| line.strip_prefix("  ")?.split_once(':').map(|(k, _)| k.trim().to_string()))
+        .collect()
+}
+
+fn fresh_name(base: &str, existing: &[String]) -> String {
+    if !existing.iter().any(|k| k == base) {
+        return base.to_string();
+    }
+    for n in 2.. {
+        let candidate = format!("{base}_{n}");
+        if !existing.iter().any(|k| k == &candidate) {
+            return candidate;
+        }
+    }
+    unreachable!()
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
@@ -209,9 +257,16 @@ fn copy_base(base: &Path, folder: &Path) -> Result<(serde_json::Value, Vec<Strin
     Ok((manifest, text.lines().map(String::from).collect()))
 }
 
+/// Upper bound on subwoofer count to stay well inside CamillaDSP's channel
+/// limit and SECS 2R's u8 subwoofer count.
+pub const MAX_SUBS: usize = 64;
+
 /// The SECS 2R roles of the rendered speakers `labels`, and the outputs a
 /// design for them with `subs` subwoofers sends: the mains, then SW1…SWn.
 pub fn topology(labels: &[String], subs: usize) -> Result<(Vec<String>, Vec<String>)> {
+    if subs > MAX_SUBS {
+        return Err(format!("{subs} subwoofers; at most {MAX_SUBS}").into());
+    }
     let inputs: Vec<String> = labels
         .iter()
         .map(|label| role(label).map(String::from).ok_or_else(|| format!("speaker {label} has no SECS 2R role")))
@@ -500,5 +555,44 @@ mod tests {
             assert!(channels[2].iter().any(|s| s.abs() > 1e-3), "{}", labels[lfe]);
         }
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn overlaying_trims_stacks_instead_of_overwriting_and_works_without_mixers() {
+        let base = folder("stack-base");
+        let overlaid = folder("stack-over");
+        let labels = ["FL", "FR"].map(String::from);
+        let first = Settings { order: 4, trims: [("L".into(), -2.0)].into(), ..Settings::default() };
+        write(&base, &labels, None, &first).unwrap();
+        let second = Settings { order: 4, trims: [("L".into(), -3.0)].into(), ..Settings::default() };
+        write(&overlaid, &labels, Some(&base), &second).unwrap();
+        let mut design = crate::dsp::design::Design::load(&overlaid, &labels).unwrap();
+        let mut input = vec![0.0f32; 2 * crate::dsp::design::BLOCK];
+        input[0] = 1.0;
+        let mut out = Vec::new();
+        design.push(&input, &mut out);
+        // scratch() applies -10 dB headroom on mains; stacking -2 dB and -3 dB gives -15 dB.
+        let expected = 10f32.powf(-15.0 / 20.0);
+        assert!((out[0] - expected).abs() < 1e-4, "got {}, want {expected}", out[0]);
+
+        // A base configuration with no `mixers:` section (e.g. 1-to-1 SECS export).
+        let nomix = folder("nomix-base");
+        let nomix_out = folder("nomix-out");
+        fs::create_dir_all(nomix.join("configs")).unwrap();
+        fs::write(
+            nomix.join("secs-design.json"),
+            r#"{"inputs":["L","R"],"outputs":["L","R"],"config":"configs/design.yml","latency_ms":0.0}"#,
+        )
+        .unwrap();
+        fs::write(
+            nomix.join("configs/design.yml"),
+            "devices:\n  samplerate: 48000\n  capture: {\"channels\": 2}\npipeline:\n",
+        )
+        .unwrap();
+        write(&nomix_out, &labels, Some(&nomix), &first).unwrap();
+        crate::dsp::design::Design::load(&nomix_out, &labels).unwrap();
+        for d in [base, overlaid, nomix, nomix_out] {
+            let _ = fs::remove_dir_all(d);
+        }
     }
 }

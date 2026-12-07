@@ -30,18 +30,23 @@ pub fn canonical(label: &str) -> &str {
         "L" => "FL",
         "R" => "FR",
         "C" => "FC",
+        "FLc" => "FLC",
+        "FRc" => "FRC",
         "LFE1" | "LFE2" => "LFE",
-        "SL" | "Lss" => "Ls",
-        "SR" | "Rss" => "Rs",
+        "SL" | "Lss" | "SiL" => "Ls",
+        "SR" | "Rss" | "SiR" => "Rs",
         "BL" | "Lrs" | "Lsr" => "Lb",
         "BR" | "Rrs" | "Rsr" => "Rb",
         "BC" => "Cs",
-        "Ltf" | "Tfl" => "TFL",
-        "Rtf" | "Tfr" => "TFR",
-        "Ltr" | "Tbl" => "TBL",
-        "Rtr" | "Tbr" => "TBR",
-        "TSL" | "Lts" | "Tml" => "Ltm",
-        "TSR" | "Rts" | "Tmr" => "Rtm",
+        "Ltf" | "Tfl" | "TpFL" => "TFL",
+        "Rtf" | "Tfr" | "TpFR" => "TFR",
+        "TpFC" => "TFC",
+        "TpC" => "TC",
+        "Ltr" | "Tbl" | "TpBL" => "TBL",
+        "Rtr" | "Tbr" | "TpBR" => "TBR",
+        "TpBC" => "TBC",
+        "TSL" | "Lts" | "Tml" | "TpSiL" => "Ltm",
+        "TSR" | "Rts" | "Tmr" | "TpSiR" => "Rtm",
         "WL" => "Lw",
         "WR" => "Rw",
         other => other,
@@ -72,6 +77,9 @@ pub fn nominal_direction(label: &str) -> Option<Direction> {
         "TFC" => (0.0, 45.0),
         "TBC" => (180.0, 45.0),
         "TC" => (0.0, 90.0),
+        "BtFL" => (-30.0, -30.0),
+        "BtFR" => (30.0, -30.0),
+        "BtFC" => (0.0, -30.0),
         _ => return None,
     };
     Some(direction(azimuth, elevation))
@@ -85,7 +93,10 @@ impl Layout {
         // Without back surrounds, as in 5.1, the surrounds sit behind the
         // side (ITU-R BS.775). At the side, with the poles, they would lie
         // in a plane through the listener and nothing would pan behind.
-        let has_back = layout.channel_labels().iter().any(|name| matches!(canonical(name), "Lb" | "Rb"));
+        let has_back = layout
+            .channel_labels()
+            .iter()
+            .any(|name| matches!(canonical(name), "Lb" | "Rb" | "Cs"));
         let speakers = layout
             .channel_labels()
             .iter()
@@ -116,13 +127,17 @@ impl Layout {
 /// alone is used here, since the speakers sit on the unit sphere.
 fn from_room_position([x, y, z]: [f64; 3]) -> Direction {
     let (right, front) = (2.0 * x - 1.0, 1.0 - 2.0 * y);
-    let up = (1.0 - right * right - front * front).max(0.0).sqrt();
-    normalize([right, front, up.copysign(z)])
+    let up = if z == 0.0 {
+        0.0
+    } else {
+        (1.0 - right * right - front * front).max(0.0).sqrt().copysign(z)
+    };
+    normalize([right, front, up])
 }
 
 pub fn normalize(v: Direction) -> Direction {
     let length = dot(v, v).sqrt();
-    v.map(|c| c / length)
+    if length == 0.0 { [0.0; 3] } else { v.map(|c| c / length) }
 }
 
 pub fn dot(a: Direction, b: Direction) -> f64 {
@@ -169,5 +184,31 @@ mod tests {
         assert_eq!(canonical("FL"), "FL");
         assert!(nominal_direction("LFE").is_none());
         assert!(close(nominal_direction("BL").unwrap(), direction(-135.0, 0.0)));
+    }
+
+    #[test]
+    fn horizontal_custom_speakers_stay_flat_and_zero_normalizes_finitely() {
+        let json = include_str!("../tests/fixtures/layout-5.1.2.json");
+        let layout = Layout::from_openjoc(&SpeakerLayout::from_json_str(json).unwrap()).unwrap();
+        for speaker in &layout.speakers[..6] {
+            if !speaker.lfe {
+                assert_eq!(speaker.direction[2], 0.0, "{}", speaker.name);
+            }
+        }
+        assert_eq!(normalize([0.0; 3]), [0.0; 3]);
+    }
+
+    #[test]
+    fn every_openjoc_preset_loads_including_22_2() {
+        for name in [
+            "2.0", "5.1", "5.1.2", "5.1.4", "7.1", "7.1.2", "7.1.4", "7.1.6",
+            "9.1", "9.1.2", "9.1.4", "9.1.6", "22.2",
+        ] {
+            let layout = Layout::from_openjoc(&SpeakerLayout::preset(name).unwrap())
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            let panner = crate::render::Panner::new(&layout);
+            let gains = panner.gains(direction(0.0, 0.0));
+            assert!(gains.iter().all(|g| g.is_finite()), "{name}: {gains:?}");
+        }
     }
 }

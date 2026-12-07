@@ -53,6 +53,8 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use socket2::SockRef;
+
 use crate::aes67::CHANNELS_PER_STREAM;
 use crate::dsp::design::{BLOCK, Design};
 use crate::layout::canonical;
@@ -132,6 +134,9 @@ struct Status {
     send_errors: AtomicU64,
 }
 
+type MeasurementResult = Result<u64, String>;
+type Finished = (mpsc::Sender<MeasurementResult>, MeasurementResult);
+
 /// A measurement signal waiting to be sent in place of the program.
 #[derive(Default)]
 struct Measurement {
@@ -142,9 +147,7 @@ struct Measurement {
     started: Option<u64>,
     /// Told the start when the last packet has been sent, or why the
     /// signal did not go out whole.
-    done: Option<mpsc::Sender<Result<u64, String>>>,
-    /// The timeline restarted while the signal was going out.
-    broken: bool,
+    done: Option<mpsc::Sender<MeasurementResult>>,
     /// The most a packet of the signal went out after its time, in samples.
     /// Receivers drop a packet that arrives past its playout, so a lateness
     /// of more than their margin leaves gaps; how much that is is not known
@@ -215,10 +218,19 @@ pub fn run(channels_in: usize, names: &[String], config: &Config, design: Option
     let measurement = Arc::new(Mutex::new(Measurement::default()));
     let latency_ms = config.buffer_ms as f64 + design.as_ref().map_or(0.0, |d| d.latency_ms);
 
-    // The address the route to the streams' destination sends from. Binding
-    // to it also makes multicast leave through that interface.
+    let planned = plan(names, config.address, config.streams.as_deref())?;
+    if planned.is_empty() {
+        return Err("no streams to send".into());
+    }
+    for (_, address, _) in &planned {
+        if !address.is_multicast() {
+            return Err(format!("{address} is not a multicast address").into());
+        }
+    }
+
+    // The address the route to the streams' destination sends from.
     let probe = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
-    probe.connect((config.address, RTP_PORT))?;
+    probe.connect((planned[0].1, RTP_PORT))?;
     let source = match probe.local_addr()?.ip() {
         std::net::IpAddr::V4(ip) => ip,
         std::net::IpAddr::V6(_) => return Err("no IPv4 source address".into()),
@@ -228,11 +240,9 @@ pub fn run(channels_in: usize, names: &[String], config: &Config, design: Option
 
     let mut streams = Vec::new();
     let mut described = Vec::new();
-    for (index, (name, address, map)) in plan(names, config.address, config.streams.as_deref())?.into_iter().enumerate() {
-        if !address.is_multicast() {
-            return Err(format!("{address} is not a multicast address").into());
-        }
+    for (index, (name, address, map)) in planned.into_iter().enumerate() {
         let socket = UdpSocket::bind((source, 0))?;
+        SockRef::from(&socket).set_multicast_if_v4(&source)?;
         socket.set_multicast_ttl_v4(TTL)?;
         let session = fnv(name.bytes().chain(address.octets()));
         let carried: Vec<&str> = map.iter().map(|&c| names.get(c).map_or("?", String::as_str)).collect();
@@ -254,9 +264,6 @@ pub fn run(channels_in: usize, names: &[String], config: &Config, design: Option
             sdp: sdp(&name, session, source, address, map.len(), config),
             send_failed: false,
         });
-    }
-    if streams.is_empty() {
-        return Err("no streams to send".into());
     }
 
     let status = Arc::new(Status {
@@ -285,6 +292,7 @@ pub fn run(channels_in: usize, names: &[String], config: &Config, design: Option
     }
 
     let announcer = UdpSocket::bind((source, 0))?;
+    SockRef::from(&announcer).set_multicast_if_v4(&source)?;
     announcer.set_multicast_ttl_v4(TTL)?;
     // The SAP message hash changes exactly when the description does.
     let announcements: Vec<(u16, String)> = streams
@@ -333,10 +341,21 @@ pub fn run(channels_in: usize, names: &[String], config: &Config, design: Option
         if now.abs_diff(next) > MAX_CLOCK_ERROR {
             let ms = (now as f64 - next as f64) * 1000.0 / RATE as f64;
             eprintln!("atmos67: the timeline was {ms:.0} ms off the clock; restarted from it");
-            // A measurement signal with a gap in it measures the gap.
-            let mut measurement = measurement.lock().expect("control does not panic");
-            if measurement.started.is_some() {
-                measurement.broken = true;
+            // A measurement signal with a gap in it measures the gap; abort at
+            // once instead of playing out minutes of a doomed sweep.
+            let aborted = {
+                let mut measurement = measurement.lock().expect("control does not panic");
+                if measurement.started.is_some() {
+                    abort_measurement(
+                        &mut measurement,
+                        "the sender fell behind the clock while playing; play again",
+                    )
+                } else {
+                    None
+                }
+            };
+            if let Some((done, result)) = aborted {
+                let _ = done.send(result);
             }
             next = now;
         }
@@ -383,19 +402,15 @@ pub fn run(channels_in: usize, names: &[String], config: &Config, design: Option
                 let late = ptp_samples(SystemTime::now()).saturating_sub(next);
                 measurement.latest = measurement.latest.max(late);
             }
-            if packet.is_none() {
-                measurement.broken = false;
-            }
             let last = packet.is_some() && measurement.packets.is_empty();
             let finished = if last {
                 measurement.busy = false;
                 let latest = std::mem::take(&mut measurement.latest);
                 eprintln!("atmos67: measurement sent, at most {:.1} ms late", latest as f64 * 1000.0 / RATE as f64);
-                let started = measurement.started.take();
-                let result = match (std::mem::take(&mut measurement.broken), started) {
-                    (true, _) | (_, None) => Err("the sender fell behind the clock while playing; play again".to_string()),
-                    (false, Some(started)) => Ok(started),
-                };
+                let result = measurement
+                    .started
+                    .take()
+                    .ok_or_else(|| "the sender fell behind the clock while playing; play again".to_string());
                 measurement.done.take().map(|done| (done, result))
             } else {
                 None
@@ -418,6 +433,7 @@ pub fn run(channels_in: usize, names: &[String], config: &Config, design: Option
             },
         };
         current = target;
+        let mut send_error = false;
         for stream in &mut streams {
             write_rtp_packet(
                 stream.sequence,
@@ -431,6 +447,7 @@ pub fn run(channels_in: usize, names: &[String], config: &Config, design: Option
             stream.sequence = stream.sequence.wrapping_add(1);
             let sent = stream.socket.send_to(&rtp_buf, stream.destination);
             if sent.is_err() {
+                send_error = true;
                 status.send_errors.fetch_add(1, Ordering::Relaxed);
             }
             if sent.is_err() != stream.send_failed {
@@ -441,6 +458,18 @@ pub fn run(channels_in: usize, names: &[String], config: &Config, design: Option
                 }
             }
         }
+        let finished = if send_error && measured.is_some() {
+            const REASON: &str = "cannot send RTP while playing; play again";
+            match finished {
+                Some((done, _)) => Some((done, Err(REASON.to_owned()))),
+                None => {
+                    let mut measurement = measurement.lock().expect("control does not panic");
+                    abort_measurement(&mut measurement, REASON)
+                }
+            }
+        } else {
+            finished
+        };
         if let Some((done, result)) = finished {
             let _ = done.send(result);
         }
@@ -585,11 +614,18 @@ fn play(
         state.packets = packets;
         state.started = None;
         state.done = Some(done);
-        state.broken = false;
         // Hand off release of `busy` to the send loop.
         busy.1 = false;
     }
     finished.recv().map_err(|_| "the sender stopped".to_string())?.map(|started| started.to_string())
+}
+
+fn abort_measurement(measurement: &mut Measurement, reason: &str) -> Option<Finished> {
+    measurement.packets.clear();
+    measurement.busy = false;
+    measurement.started = None;
+    measurement.latest = 0;
+    measurement.done.take().map(|done| (done, Err(reason.to_owned())))
 }
 
 /// Scales `samples` from `from` to `to` across the packet, frame by frame,
@@ -599,7 +635,8 @@ fn ramp(samples: &mut [f32], channels: usize, from: f32, to: f32, pcm: &[bool]) 
         if pcm.get(n) == Some(&true) {
             continue;
         }
-        let gain = from + (to - from) * (n + 1) as f32 / PACKET_FRAMES as f32;
+        let t = (n + 1) as f32 / PACKET_FRAMES as f32;
+        let gain = from + (to - from) * t;
         frame.iter_mut().for_each(|s| *s *= gain);
     }
 }
@@ -939,5 +976,25 @@ mod tests {
     fn sap_hash_is_never_zero() {
         assert_ne!(sap_hash(""), 0);
         assert_ne!(sap_hash("v=0\r\n"), 0);
+    }
+
+    #[test]
+    fn ramp_stays_finite_for_extreme_levels() {
+        let from = Volume { db: 760.0, muted: false }.gain();
+        assert!(is_level(760.0));
+        let mut samples = vec![0.0f32; PACKET_FRAMES];
+        samples[0] = 1e-30;
+        samples[PACKET_FRAMES - 1] = 1e-30;
+        ramp(&mut samples, 1, from, 0.0, &[]);
+        assert!(samples.iter().all(|s| s.is_finite()), "{samples:?}");
+        assert_eq!(samples[PACKET_FRAMES - 1], 0.0);
+    }
+
+    #[test]
+    fn multicast_interface_pins_outgoing_socket() {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let sock = SockRef::from(&socket);
+        sock.set_multicast_if_v4(&Ipv4Addr::LOCALHOST).unwrap();
+        assert_eq!(sock.multicast_if_v4().unwrap(), Ipv4Addr::LOCALHOST);
     }
 }

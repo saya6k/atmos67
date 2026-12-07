@@ -24,6 +24,7 @@ use secs_audio::{
 
 const RATE: u32 = 48_000;
 pub const OUTPUT_ID: &str = "atmos67";
+pub const INPUT_ID: &str = "microphone";
 
 #[derive(Clone)]
 pub struct Backend {
@@ -61,7 +62,7 @@ impl AudioBackend for Backend {
                 is_default_output: true,
             },
             Endpoint {
-                id: self.microphone.clone(),
+                id: INPUT_ID.into(),
                 name: format!("microphone ({})", self.microphone),
                 host_api: "alsa".into(),
                 max_input_channels: self.microphone_channels,
@@ -78,7 +79,10 @@ impl AudioBackend for Backend {
             Direction::Output => self.outputs,
             Direction::Input => self.microphone_channels,
         };
-        let supported = spec.sample_rate == RATE && spec.channels <= limit && self.owns(endpoint, direction);
+        let supported = spec.sample_rate == RATE
+            && spec.channels > 0
+            && spec.channels <= limit
+            && self.owns(endpoint, direction);
         Ok(ProbeResult {
             supported,
             mode,
@@ -118,7 +122,7 @@ impl Backend {
     fn owns(&self, endpoint: &Endpoint, direction: Direction) -> bool {
         match direction {
             Direction::Output => endpoint.id == OUTPUT_ID,
-            Direction::Input => endpoint.id == self.microphone,
+            Direction::Input => endpoint.id == INPUT_ID,
         }
     }
 
@@ -142,11 +146,23 @@ impl Overruns {
         let watcher = child.stderr.take().map(|stderr| {
             let seen = Arc::clone(&seen);
             std::thread::spawn(move || {
-                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                    if line.contains("overrun") {
-                        seen.store(true, Ordering::Release);
+                let mut reader = BufReader::new(stderr);
+                let mut buf = Vec::new();
+                loop {
+                    buf.clear();
+                    match reader.read_until(b'\n', &mut buf) {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            let line = String::from_utf8_lossy(&buf);
+                            let line = line.trim_end_matches(['\r', '\n']);
+                            if line.contains("overrun") {
+                                seen.store(true, Ordering::Release);
+                            }
+                            eprintln!("{line}");
+                        }
+                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                        Err(_) => break,
                     }
-                    eprintln!("{line}");
                 }
             })
         });
@@ -257,6 +273,8 @@ struct Input {
 
 impl InputSession for Input {
     fn start(&mut self) -> Result<(), AudioError> {
+        let _ = self.stop();
+        self.pending.clear();
         let (program, args) = self.command.split_first().ok_or_else(|| backend_error("no capture command"))?;
         let mut child = Command::new(program)
             .args(args)
@@ -296,7 +314,13 @@ impl InputSession for Input {
             if self.read_buf.len() < need {
                 self.read_buf.resize(need, 0);
             }
-            let n = stdout.read(&mut self.read_buf[..need]).map_err(backend_error)?;
+            let n = loop {
+                match stdout.read(&mut self.read_buf[..need]) {
+                    Ok(n) => break n,
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(backend_error(e)),
+                }
+            };
             if n == 0 {
                 return Err(backend_error("the microphone stopped"));
             }
@@ -376,7 +400,7 @@ mod tests {
         std::fs::write(&file, samples.iter().flat_map(|s| s.to_le_bytes()).collect::<Vec<_>>()).unwrap();
         let backend = backend(PathBuf::new(), vec!["cat".into(), file.display().to_string()]);
         let spec = StreamSpec { sample_rate: 48_000, channels: 1 };
-        let mut input = backend.open_input(&endpoint(&backend, "plughw:1,0"), spec, ShareMode::SharedAutoConvert).unwrap();
+        let mut input = backend.open_input(&endpoint(&backend, INPUT_ID), spec, ShareMode::SharedAutoConvert).unwrap();
         input.start().unwrap();
         let mut got = Vec::new();
         let mut buffer = [0f32; 1024];
@@ -396,7 +420,7 @@ mod tests {
         let script = format!("cat {}; echo 'overrun!!! (at least 2.5 ms long)' >&2; sleep 1", file.display());
         let backend = backend(PathBuf::new(), vec!["sh".into(), "-c".into(), script]);
         let spec = StreamSpec { sample_rate: 48_000, channels: 1 };
-        let mut input = backend.open_input(&endpoint(&backend, "plughw:1,0"), spec, ShareMode::SharedAutoConvert).unwrap();
+        let mut input = backend.open_input(&endpoint(&backend, INPUT_ID), spec, ShareMode::SharedAutoConvert).unwrap();
         input.start().unwrap();
         let mut buffer = [0f32; 1024];
         let mut read = 0;
@@ -421,7 +445,7 @@ mod tests {
         let script = format!("(sleep 0.2; echo 'overrun!!! (at least 2.5 ms long)' >&2) & cat {}; sleep 1", file.display());
         let backend = backend(PathBuf::new(), vec!["sh".into(), "-c".into(), script]);
         let spec = StreamSpec { sample_rate: 48_000, channels: 1 };
-        let mut input = backend.open_input(&endpoint(&backend, "plughw:1,0"), spec, ShareMode::SharedAutoConvert).unwrap();
+        let mut input = backend.open_input(&endpoint(&backend, INPUT_ID), spec, ShareMode::SharedAutoConvert).unwrap();
         input.start().unwrap();
         let mut buffer = [0f32; 1024];
         let mut read = 0;
@@ -437,8 +461,11 @@ mod tests {
     fn refuses_other_rates_and_too_many_channels() {
         let backend = backend(PathBuf::new(), Vec::new());
         let out = endpoint(&backend, OUTPUT_ID);
+        let input = endpoint(&backend, INPUT_ID);
         let spec = |sample_rate, channels| StreamSpec { sample_rate, channels };
         assert!(backend.open_output(&out, spec(44_100, 2), ShareMode::SharedAutoConvert).is_err());
+        assert!(backend.open_output(&out, spec(48_000, 0), ShareMode::SharedAutoConvert).is_err());
+        assert!(backend.open_input(&input, spec(48_000, 0), ShareMode::SharedAutoConvert).is_err());
         assert!(backend.open_output(&out, spec(48_000, 4), ShareMode::SharedAutoConvert).is_err());
         assert!(backend.open_output(&out, spec(48_000, 3), ShareMode::SharedAutoConvert).is_ok());
     }

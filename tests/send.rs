@@ -23,14 +23,43 @@ fn input() -> Vec<f32> {
     (0..PACKETS * 48 * CHANNELS).map(|i| (i % 65_521 + 1) as f32 / 70_000.0).collect()
 }
 
-fn spawn(first: Ipv4Addr, extra: &[&str]) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_atmos67"))
-        .args(["--layout", "7.1.4", "--aes67-send", "--aes67-address", &first.to_string()])
-        .args(["--ptp-gmid", GMID, "--aes67-buffer-ms", "50"])
-        .args(extra)
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap()
+/// Kills a spawned sender if a test panics before waiting for it, so stray
+/// RTP/SAP traffic cannot poison the tests that run after it.
+struct Guard(Option<Child>);
+
+impl Guard {
+    fn new(child: Child) -> Self {
+        Self(Some(child))
+    }
+
+    fn as_mut(&mut self) -> &mut Child {
+        self.0.as_mut().expect("child still running")
+    }
+
+    fn into_inner(mut self) -> Child {
+        self.0.take().expect("child still running")
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn spawn(first: Ipv4Addr, extra: &[&str]) -> Guard {
+    Guard::new(
+        Command::new(env!("CARGO_BIN_EXE_atmos67"))
+            .args(["--layout", "7.1.4", "--aes67-send", "--aes67-address", &first.to_string()])
+            .args(["--ptp-gmid", GMID, "--aes67-buffer-ms", "50"])
+            .args(extra)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    )
 }
 
 struct Received {
@@ -72,16 +101,16 @@ fn drain(rtp: &UdpSocket) {
 
 /// Feeds `input` to `child` and collects its streams, told apart by payload
 /// size: `sizes[i]` is the channel count of stream `i`.
-fn receive(ports: Ports, child: Child, sizes: &[usize], input: &[f32]) -> Received {
+fn receive(ports: Ports, child: Guard, sizes: &[usize], input: &[f32]) -> Received {
     receive_packets(ports, child, sizes, input, PACKETS)
 }
 
 /// As `receive`, waiting for `packets` packets with audio in each stream.
-fn receive_packets(ports: Ports, mut child: Child, sizes: &[usize], input: &[f32], packets: usize) -> Received {
+fn receive_packets(ports: Ports, mut child: Guard, sizes: &[usize], input: &[f32], packets: usize) -> Received {
     let Ports { rtp, sap } = ports;
 
     drain(&rtp);
-    let mut stdin = child.stdin.take().unwrap();
+    let mut stdin = child.as_mut().stdin.take().unwrap();
     let bytes: Vec<u8> = input.iter().flat_map(|s| s.to_le_bytes()).collect();
     let writer = std::thread::spawn(move || stdin.write_all(&bytes).unwrap());
 
@@ -89,12 +118,15 @@ fn receive_packets(ports: Ports, mut child: Child, sizes: &[usize], input: &[f32
     let mut packet = [0u8; 2048];
     while streams.iter().any(|stream| stream.len() < packets) {
         let (n, _) = rtp.recv_from(&mut packet).expect("sender stopped early");
+        let Some(payload_len) = n.checked_sub(12) else {
+            continue;
+        };
         let packet = &packet[..n];
         assert_eq!(packet[..2], [0x80, 98]);
         let stream = sizes
             .iter()
-            .position(|channels| channels * 48 * 3 == n - 12)
-            .unwrap_or_else(|| panic!("{}-byte payload", n - 12));
+            .position(|channels| channels * 48 * 3 == payload_len)
+            .unwrap_or_else(|| panic!("{payload_len}-byte payload"));
         if packet[12..].iter().any(|b| *b != 0) {
             let samples = packet[12..]
                 .as_chunks::<3>()
@@ -110,11 +142,14 @@ fn receive_packets(ports: Ports, mut child: Child, sizes: &[usize], input: &[f32
         }
     }
     writer.join().unwrap();
-    assert!(child.wait().unwrap().success());
+    assert!(child.into_inner().wait().unwrap().success());
 
     let mut sdps = Vec::new();
     while sdps.len() < sizes.len() {
         let (n, _) = sap.recv_from(&mut packet).expect("no SAP announcement");
+        if n < 8 {
+            continue;
+        }
         let text = String::from_utf8_lossy(&packet[8..n]).into_owned();
         if packet[0] == 0x20 && !sdps.contains(&text) {
             sdps.push(text);
@@ -369,13 +404,13 @@ fn plays_measurement_frames_from_its_socket_in_place_of_the_program() {
     while first_stream.len() < 3 * 48 * 8 {
         assert!(std::time::Instant::now() < deadline, "no measurement packets");
         let (n, _) = rtp.recv_from(&mut packet).expect("sender stopped early");
-        if n - 12 == 8 * 48 * 3 && (!first_stream.is_empty() || packet[12..n].iter().any(|b| *b != 0)) {
+        if n.checked_sub(12) == Some(8 * 48 * 3) && (!first_stream.is_empty() || packet[12..n].iter().any(|b| *b != 0)) {
             first_timestamp.get_or_insert(u32::from_be_bytes(packet[4..8].try_into().unwrap()));
             first_stream.extend(packet[12..n].as_chunks::<3>().0.iter().map(|b| i32::from_be_bytes([b[0], b[1], b[2], 0]) >> 8));
         }
     }
-    drop(child.stdin.take());
-    assert!(child.wait().unwrap().success());
+    drop(child.as_mut().stdin.take());
+    assert!(child.into_inner().wait().unwrap().success());
     let want: Vec<i32> = frames
         .as_chunks::<CHANNELS>()
         .0
@@ -393,13 +428,15 @@ fn plays_measurement_frames_from_its_socket_in_place_of_the_program() {
 fn reports_how_late_a_measurement_went_out() {
     let _ports = PORTS.lock().unwrap_or_else(|e| e.into_inner());
     let socket = std::env::temp_dir().join(format!("atmos67-late-{}", std::process::id()));
-    let mut child = Command::new(env!("CARGO_BIN_EXE_atmos67"))
-        .args(["--layout", "7.1.4", "--aes67-send", "--aes67-address", "239.69.67.235", "--ptp-gmid", GMID])
-        .args(["--control", socket.to_str().unwrap()])
-        .stdin(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = Guard::new(
+        Command::new(env!("CARGO_BIN_EXE_atmos67"))
+            .args(["--layout", "7.1.4", "--aes67-send", "--aes67-address", "239.69.67.235", "--ptp-gmid", GMID])
+            .args(["--control", socket.to_str().unwrap()])
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
     let connection = (0..50)
         .find_map(|_| {
             std::thread::sleep(Duration::from_millis(100));
@@ -414,7 +451,7 @@ fn reports_how_late_a_measurement_went_out() {
     message.extend(std::iter::repeat_n(0.1f32.to_le_bytes(), frames * CHANNELS).flatten());
     (&connection).write_all(&message).unwrap();
     std::thread::sleep(Duration::from_millis(200));
-    let pid = child.id().to_string();
+    let pid = child.as_mut().id().to_string();
     assert!(Command::new("kill").args(["-STOP", &pid]).status().unwrap().success());
     std::thread::sleep(Duration::from_millis(30));
     assert!(Command::new("kill").args(["-CONT", &pid]).status().unwrap().success());
@@ -422,8 +459,8 @@ fn reports_how_late_a_measurement_went_out() {
     BufReader::new(&connection).read_line(&mut reply).unwrap();
     assert!(reply.starts_with("ok "), "{reply}");
 
-    drop(child.stdin.take());
-    let output = child.wait_with_output().unwrap();
+    drop(child.as_mut().stdin.take());
+    let output = child.into_inner().wait_with_output().unwrap();
     assert!(output.status.success());
     let log = String::from_utf8_lossy(&output.stderr);
     let late: f64 = log
@@ -434,6 +471,43 @@ fn reports_how_late_a_measurement_went_out() {
         .parse()
         .unwrap();
     assert!(late >= 25.0, "{late} ms");
+    let _ = std::fs::remove_file(socket);
+}
+
+#[test]
+fn aborts_a_measurement_at_once_when_the_timeline_restarts() {
+    let _ports = PORTS.lock().unwrap_or_else(|e| e.into_inner());
+    let socket = std::env::temp_dir().join(format!("atmos67-abort-{}", std::process::id()));
+    let mut child = spawn(
+        Ipv4Addr::new(239, 69, 67, 236),
+        &["--control", socket.to_str().unwrap()],
+    );
+    let connection = (0..50)
+        .find_map(|_| {
+            std::thread::sleep(Duration::from_millis(100));
+            UnixStream::connect(&socket).ok()
+        })
+        .expect("control socket");
+
+    // A 10-second sweep stalled past MAX_CLOCK_ERROR (100 ms) must fail
+    // immediately instead of playing out the remaining seconds.
+    let frames = 10 * 48_000;
+    let mut message = format!("play {CHANNELS} {frames}\n").into_bytes();
+    message.extend(std::iter::repeat_n(0.1f32.to_le_bytes(), frames * CHANNELS).flatten());
+    let began = std::time::Instant::now();
+    (&connection).write_all(&message).unwrap();
+    std::thread::sleep(Duration::from_millis(150));
+    let pid = child.as_mut().id().to_string();
+    assert!(Command::new("kill").args(["-STOP", &pid]).status().unwrap().success());
+    std::thread::sleep(Duration::from_millis(160));
+    assert!(Command::new("kill").args(["-CONT", &pid]).status().unwrap().success());
+    let mut reply = String::new();
+    BufReader::new(&connection).read_line(&mut reply).unwrap();
+    assert!(reply.starts_with("error:"), "{reply}");
+    assert!(began.elapsed() < Duration::from_secs(3), "took {:?}", began.elapsed());
+
+    drop(child.as_mut().stdin.take());
+    assert!(child.into_inner().wait().unwrap().success());
     let _ = std::fs::remove_file(socket);
 }
 
@@ -468,8 +542,8 @@ fn a_play_that_stops_sending_frames_frees_the_sender() {
     BufReader::new(&next).read_line(&mut reply).unwrap();
     assert!(reply.starts_with("ok "), "{reply}");
 
-    drop(child.stdin.take());
-    assert!(child.wait().unwrap().success());
+    drop(child.as_mut().stdin.take());
+    assert!(child.into_inner().wait().unwrap().success());
     let _ = std::fs::remove_file(socket);
 }
 

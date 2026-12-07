@@ -38,10 +38,27 @@ impl Eac3 {
         panner: &Panner,
         out: &mut Vec<f32>,
     ) -> Result<(), String> {
+        let units = eac3_access_units(burst);
+        if units.is_empty() {
+            return Err("no E-AC-3 frame in the burst".to_owned());
+        }
+        for unit in units {
+            self.decode_unit(unit, layout, panner, out)?;
+        }
+        Ok(())
+    }
+
+    fn decode_unit(
+        &mut self,
+        unit: &[u8],
+        layout: &Layout,
+        panner: &Panner,
+        out: &mut Vec<f32>,
+    ) -> Result<(), String> {
         let try_joc = self.rejected < GIVE_UP_AFTER || self.rejected.is_multiple_of(RETRY_BURSTS);
         if try_joc {
             self.scratch.clear();
-            match self.joc.decode(burst, &mut self.scratch) {
+            match self.joc.decode(unit, &mut self.scratch) {
                 Ok(()) => {
                     self.rejected = 0;
                     out.extend_from_slice(&self.scratch);
@@ -59,20 +76,14 @@ impl Eac3 {
                 }
             }
         }
+        let had_core = self.core.is_some();
         let core = Ffmpeg::get_or_open(&mut self.core, Id::EAC3)?;
-        if self.rejected == 0 {
+        if had_core && self.rejected == 0 {
             // The bed decoder last saw some other part of the stream.
             core.reset();
         }
         self.rejected += 1;
-        let units = eac3_access_units(burst);
-        if units.is_empty() {
-            return Err("no E-AC-3 frame in the burst".to_owned());
-        }
-        for unit in units {
-            core.decode(unit, layout, panner, out)?;
-        }
-        Ok(())
+        core.decode(unit, layout, panner, out)
     }
 
     /// Plays out held audio and forgets the stream; called when it stops.
@@ -103,5 +114,36 @@ mod tests {
         for _ in 0..=GIVE_UP_AFTER {
             assert!(eac3.decode(&[0xA5; 64], &layout, &panner, &mut out).is_err());
         }
+    }
+
+    #[test]
+    fn secondary_programme_in_a_burst_does_not_stop_openjoc() {
+        let speakers = SpeakerLayout::preset("5.1").unwrap();
+        let layout = Layout::from_openjoc(&speakers).unwrap();
+        let panner = Panner::new(&layout);
+        let mut capture = crate::iec61937::Capture::new(2, 192_000);
+        capture.feed(include_bytes!("../../tests/fixtures/joc.spdif"));
+        let mut bursts = Vec::new();
+        while let Some((_, payload)) = capture.next_burst() {
+            bursts.push(payload.to_vec());
+        }
+        // Append an E-AC-3 independent frame of substream 1 (secondary programme).
+        let mut secondary = vec![0u8; 16];
+        secondary[0] = 0x0B;
+        secondary[1] = 0x77;
+        secondary[2] = 1 << 3; // stream_type 0, substream 1
+        secondary[3] = 7; // 8 words = 16 bytes
+        secondary[5] = 16 << 3;
+        let mut eac3 = Eac3::new(Joc::new(OpenJocConfig::default().with_speaker_layout(speakers)).unwrap());
+        let mut out = Vec::new();
+        for burst in &bursts {
+            let mut combined = burst.clone();
+            combined.extend_from_slice(&secondary);
+            eac3.decode(&combined, &layout, &panner, &mut out).unwrap();
+        }
+        eac3.flush(&mut out);
+        assert_eq!(eac3.rejected, 0);
+        assert!(eac3.core.is_none());
+        assert!(!out.is_empty());
     }
 }
