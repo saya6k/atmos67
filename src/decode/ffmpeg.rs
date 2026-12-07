@@ -14,7 +14,7 @@ pub use ffmpeg_next::codec::Id;
 
 /// libavcodec channel names by bit position in a channel mask, which is also
 /// the order of the channels in a decoded frame.
-const CHANNEL_NAMES: [(u32, &str); 22] = [
+const CHANNEL_NAMES: [(u32, &str); 25] = [
     (0, "FL"),
     (1, "FR"),
     (2, "FC"),
@@ -35,6 +35,11 @@ const CHANNEL_NAMES: [(u32, &str); 22] = [
     (17, "TBR"),
     (31, "WL"),
     (32, "WR"),
+    // Surround direct and the second LFE play as the surround pair and the
+    // LFE, as in TrueHD.
+    (33, "SL"),
+    (34, "SR"),
+    (35, "LFE2"),
     (36, "TSL"),
     (37, "TSR"),
 ];
@@ -285,5 +290,10 @@ mod tests {
             channel_names(0x63F),
             ["FL", "FR", "FC", "LFE", "BL", "BR", "SL", "SR"]
         );
+    }
+
+    #[test]
+    fn surround_direct_and_second_lfe_have_names() {
+        assert_eq!(channel_names(0x60F | 0x7 << 33), ["FL", "FR", "FC", "LFE", "SL", "SR", "SL", "SR", "LFE2"]);
     }
 }

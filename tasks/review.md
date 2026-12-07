@@ -165,3 +165,18 @@
 맞지만 고치지 않은 것: `--dsp-only`가 `--pcm-channel`을 받는 것, `--streams`의 주소·이름 중복, `calibrate start`가 송출기의 출력 순서를 확인하지 않는 것, FFmpeg 채널 비트 33~35(`Lsd`/`Rsd`/`LFE2`), 표준 이름 스피커에도 걸리는 5° 스냅, realfft의 호출마다의 scratch 할당, 손상된 설계 파일(`latency_ms`, 채널 수, 극단적 biquad 계수)에 대한 하드닝.
 
 검증(Mac의 docker(socktainer), `rust:alpine`, 디버그): 새 시험 넷이 고치기 전에 실패했다(로그 시험은 로그가 없어서). 고친 뒤 단위 113, `tests/e2e.rs` 19, `tests/send.rs` 9(세 번 반복) 통과, clippy(`-D warnings`) 경고 없음. 릴리스 보정 E2E(`calibrates_a_simulated_room`, `--ignored`) 통과(로그: 21.7 ms, 1.5 ms 늦음). 샘플 시험, armv7은 돌리지 않았다.
+
+## 선택 지적 (같은 날, 브랜치 `fix-optional-review-findings`)
+
+위에서 고치지 않은 것 가운데 여섯을 고쳤다.
+
+| 문제 | 고친 뒤 |
+|---|---|
+| `--dsp-only`가 `--pcm-channel`을 받고는 표시 채널을 무시해, 둘째 프레임부터 채널이 하나씩 밀렸다. | 사용법 오류. |
+| `--streams`에서 두 스트림이 같은 멀티캐스트 주소나 이름을 써도 받았다. 수신기는 한 그룹에서 두 스트림을 섞어 받고, Dante 플로는 이름으로 스트림을 고른다. | 오류로 끝낸다. |
+| `calibrate start`/`measure`가 송출기의 출력 순서를 확인하지 않았다. SECS 설계로 도는 송출기(채널 수는 같고 순서가 다르다)에 명령줄로 측정하면 Ls를 Lb로 재는 식으로 틀린 스피커를 쟀다. | 송출기의 `status`가 알리는 `outputs`가 다르면 거부한다. |
+| FFmpeg 채널 비트 33~35(surround direct, 둘째 LFE)에 이름이 없어 `unknown`으로 버렸다. | TrueHD처럼 SL, SR, LFE2로 부른다. |
+| 5° 스냅이 표준 이름 스피커에도 걸려, 예를 들어 132°의 SL에 BL이 1.0으로 붙어 −3 dB 접기를 건너뛰었다. | 이름이 표준이 아닌 스피커에만 스냅한다(`fold()`와 같은 예외). |
+| realfft의 `process`가 변환마다 scratch를 할당했다. | 미리 잡은 scratch로 `process_with_scratch`. |
+
+검증(Mac의 docker(socktainer), `rust:alpine`): 디버그 단위 116, `tests/e2e.rs` 19, `tests/send.rs` 9 통과, clippy(`-D warnings`) 경고 없음. 릴리스 `--ignored`: 보정 E2E, SECS 비교 통과. 고치기 전 실패는 e2e 사용법 시험만 돌려서 확인했고, 나머지 새 시험은 고치기 전 코드를 읽어 실패할 것으로 판단했다.
