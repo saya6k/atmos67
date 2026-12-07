@@ -142,6 +142,11 @@ struct Measurement {
     done: Option<mpsc::Sender<Result<u64, String>>>,
     /// The timeline restarted while the signal was going out.
     broken: bool,
+    /// The most a packet of the signal went out after its time, in samples.
+    /// Receivers drop a packet that arrives past its playout, so a lateness
+    /// of more than their margin leaves gaps; how much that is is not known
+    /// yet, so it is only reported.
+    latest: u64,
 }
 
 /// A stream to send: its name, multicast address and output channels.
@@ -364,12 +369,18 @@ pub fn run(channels_in: usize, names: &[String], config: &Config, design: Option
             if packet.is_some() && measurement.started.is_none() {
                 measurement.started = Some(next);
             }
+            if packet.is_some() {
+                let late = ptp_samples(SystemTime::now()).saturating_sub(next);
+                measurement.latest = measurement.latest.max(late);
+            }
             if packet.is_none() {
                 measurement.broken = false;
             }
             let last = packet.is_some() && measurement.packets.is_empty();
             let finished = if last {
                 measurement.busy = false;
+                let latest = std::mem::take(&mut measurement.latest);
+                eprintln!("atmos67: measurement sent, at most {:.1} ms late", latest as f64 * 1000.0 / RATE as f64);
                 let started = measurement.started.take();
                 let result = match (std::mem::take(&mut measurement.broken), started) {
                     (true, _) | (_, None) => Err("the sender fell behind the clock while playing; play again".to_string()),

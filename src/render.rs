@@ -13,8 +13,10 @@ use crate::layout::{Direction, Layout, canonical, direction, dot, nominal_direct
 const UP: Direction = [0.0, 0.0, 1.0];
 const DOWN: Direction = [0.0, 0.0, -1.0];
 
-/// Numerical slack when testing whether a direction lies in a triplet.
-const EDGE_TOLERANCE: f64 = 1e-9;
+/// Numerical slack when testing whether a speaker lies in the plane of a
+/// triplet. Layout files give positions as f32, so speakers on one face are
+/// flat only to within about 1e-7.
+const EDGE_TOLERANCE: f64 = 1e-6;
 
 struct Triplet {
     /// Indices into `Panner::directions`.
@@ -58,7 +60,7 @@ impl Panner {
             for b in a + 1..n {
                 for c in b + 1..n {
                     let (pa, pb, pc) = (directions[a], directions[b], directions[c]);
-                    let normal = cross(sub(pb, pa), sub(pc, pa));
+                    let normal = normalize(cross(sub(pb, pa), sub(pc, pa)));
                     let sides: Vec<f64> = (0..n)
                         .filter(|i| ![a, b, c].contains(i))
                         .map(|i| dot(normal, sub(directions[i], pa)))
@@ -139,12 +141,13 @@ impl Panner {
         }
         let mut total: f64 = power.iter().sum();
         if total == 0.0 {
-            // Outside every triplet, as behind a front-only layout.
-            if let Some(nearest) = (0..real).max_by(|a, b| {
-                dot(self.directions[*a], direction).total_cmp(&dot(self.directions[*b], direction))
-            }) {
-                power[nearest] = 1.0;
-                total = 1.0;
+            // Outside every triplet, as behind a front-only layout: the
+            // nearest speakers, shared when they are equally near.
+            let nearness = |node: usize| dot(self.directions[node], direction);
+            let nearest = (0..real).map(nearness).fold(f64::NEG_INFINITY, f64::max);
+            for node in (0..real).filter(|node| nearness(*node) >= nearest - EDGE_TOLERANCE) {
+                power[node] = 1.0;
+                total += 1.0;
             }
         }
         let mut out = vec![0.0f32; self.output_count];
@@ -775,6 +778,72 @@ mod tests {
         let right: Vec<f32> = out.iter().skip(1).step_by(2).copied().collect();
         assert_eq!(left, [1.0, 1.0, 1.0, 1.0, 0.75, 0.5, 0.25, 0.0, 0.0]);
         assert_eq!(right, [0.0, 0.0, 0.5, 0.5, 0.75, 1.0, 1.25, 1.5, 1.5]);
+    }
+
+    fn from_openjoc(layout: &openjoc_scene::SpeakerLayout) -> Layout {
+        Layout::from_openjoc(layout).unwrap()
+    }
+
+    fn by_name(layout: &Layout, name: &str) -> usize {
+        layout.speakers.iter().position(|s| canonical(&s.name) == name).unwrap()
+    }
+
+    #[test]
+    fn five_one_presets_pan_the_back_between_the_surrounds() {
+        for preset in ["5.1", "5.1.2", "5.1.4"] {
+            let layout = from_openjoc(&openjoc_scene::SpeakerLayout::preset(preset).unwrap());
+            let panner = Panner::new(&layout);
+            let (ls, rs) = (by_name(&layout, "Ls"), by_name(&layout, "Rs"));
+            let behind = panner.gains(direction(180.0, 0.0));
+            assert!((behind[ls] - behind[rs]).abs() < 1e-5 && behind[ls] > 0.7, "{preset}: {behind:?}");
+            for azimuth in [120.0, 150.0, 170.0, 179.9] {
+                let (left, right) = (panner.gains(direction(-azimuth, 0.0)), panner.gains(direction(azimuth, 0.0)));
+                assert!((left[ls] - right[rs]).abs() < 1e-5 && left[ls] > left[rs], "{preset} at {azimuth}°: {left:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn behind_stereo_is_both_speakers_equally() {
+        let panner = Panner::new(&layout(&[("FL", -30.0, 0.0), ("FR", 30.0, 0.0)]));
+        let gains = panner.gains(direction(180.0, 0.0));
+        assert!((gains[0] - gains[1]).abs() < 1e-6, "{gains:?}");
+    }
+
+    #[test]
+    fn a_flat_back_wall_in_a_layout_file_pans_symmetrically() {
+        // Layout files come as f32 room positions, so the back wall is flat
+        // only to within rounding. Azimuth is positive to the left here.
+        let speakers = [
+            ("FL", 30.0, 0.0),
+            ("FR", -30.0, 0.0),
+            ("FC", 0.0, 0.0),
+            ("Ls", 90.0, 0.0),
+            ("Rs", -90.0, 0.0),
+            ("Lb", 135.0, 0.0),
+            ("Rb", -135.0, 0.0),
+            ("TFL", 45.0, 45.0),
+            ("TFR", -45.0, 45.0),
+            ("TBL", 135.0, 45.0),
+            ("TBR", -135.0, 45.0),
+        ];
+        let speakers: Vec<String> = speakers
+            .iter()
+            .map(|(n, a, e)| format!(r#"{{"name": "{n}", "azimuth": {a}, "elevation": {e}, "role": "full_range"}}"#))
+            .collect();
+        let json = format!(r#"{{"version": 1, "name": "test-7.1.4", "speakers": [{}]}}"#, speakers.join(", "));
+        let layout = from_openjoc(&openjoc_scene::SpeakerLayout::from_json_str(&json).unwrap());
+        let panner = Panner::new(&layout);
+        for elevation in [10.0, 22.5, 35.0] {
+            for azimuth in [140.0, 160.0, 170.0] {
+                let left = panner.gains(direction(-azimuth, elevation));
+                let right = panner.gains(direction(azimuth, elevation));
+                for (l, r) in [("Lb", "Rb"), ("TBL", "TBR")] {
+                    let (l, r) = (by_name(&layout, l), by_name(&layout, r));
+                    assert!((left[l] - right[r]).abs() < 1e-4, "{azimuth}°, {elevation}°: {left:?} {right:?}");
+                }
+            }
+        }
     }
 
     #[test]

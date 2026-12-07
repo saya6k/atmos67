@@ -151,3 +151,17 @@
 맞지만 고치지 않은 것: `dante.rs`의 65535번 채널, `--aes67-address 255.255.255.255`, 32비트에서 89초 넘는 버퍼 같은 디버그 빌드 오버플로. 지연 측정의 SNR 검사, 마이크 시작 실패를 스윕 전에 알리기 같은 개선 제안.
 
 검증(Mac의 docker(socktainer), `rust:alpine`): 새 시험 9개가 고치기 전에 실패했다. 고친 뒤 단위 95, `tests/e2e.rs` 18, `tests/send.rs` 7 통과, clippy(`-D warnings`) 경고 없음. 릴리스 `--ignored`: 샘플 12, SECS 비교 1, 보정 E2E(`calibrates_a_simulated_room`) 통과. 실기에서 듣지는 않았다.
+
+# 전체 코드 리뷰 (2026-12-07, 세 번째)
+
+브랜치 `fix-panning-and-late-measurement`. 영역 셋(송출, 렌더·디코더, DSP·측정)을 Claude 에이전트와 agy(Gemini)에게 각각 맡기고 지적을 코드로 확인했다. 고친 것은 둘이고, 하나는 로그만 남긴다.
+
+| 문제 | 고친 뒤 |
+|---|---|
+| OpenJOC의 5.1, 5.1.2, 5.1.4 프리셋은 서라운드가 `Ls`/`Rs`뿐인데 ±90°에 두어, 가상 극점과 함께 청취자를 지나는 한 평면에 놓였다. 뒤쪽 반구를 덮는 삼각형이 없어 정후방(180°)이 Rs 1.0, −179°가 Ls 1.0으로 튀었다. 스테레오의 뒤쪽도 가장 가까운 스피커를 고를 때 동점이면 FR만 받았다. | Lb·Rb가 없는 프리셋의 Ls·Rs는 ±110°에 둔다. 가장 가까운 스피커가 같은 거리로 여럿이면 똑같이 나눈다. 시험 `five_one_presets_pan_the_back_between_the_surrounds`, `behind_stereo_is_both_speakers_equally`. |
+| `--layout-file` 배치는 OpenJOC가 좌표를 f32로 주어, 7.1.4의 뒷벽이 평면 판정 여유(1e-9)보다 더 어긋났다. 분할 하나만 면이 되어 오늘 고친 비대칭 패닝(140°, 10°에서 오른쪽 천장 0.29)이 되살아났다. | 법선을 정규화하고 여유를 1e-6으로 둔다. 시험 `a_flat_back_wall_in_a_layout_file_pans_symmetrically`. |
+| 송출 루프가 100 ms보다 짧게 밀리면 측정 패킷을 원래 타임스탬프로 늦게 몰아 보내고도 `play`에 `ok`로 답했다. 수신기는 재생 시각이 지난 패킷을 버리므로 SECS가 빈틈 있는 스윕을 받는다. | 처음에는 5 ms 넘게 늦으면 거부했으나, VM(socktainer)의 보정 E2E가 다섯 번 모두 거부됐다. 계측해 보니 104초짜리 측정의 패킷 약 10만 개 가운데 152개가 5 ms 넘게, 가장 늦은 것은 20~49 ms 늦었다. 수신기의 재생 여유와 Vero V에서의 지연을 모르므로, 거부하지 않고 `play`가 끝날 때 가장 늦은 정도를 `measurement sent, at most N ms late`로 남긴다. 시험 `reports_how_late_a_measurement_went_out`(송출기를 SIGSTOP으로 30 ms 멈춘다). |
+
+맞지만 고치지 않은 것: `--dsp-only`가 `--pcm-channel`을 받는 것, `--streams`의 주소·이름 중복, `calibrate start`가 송출기의 출력 순서를 확인하지 않는 것, FFmpeg 채널 비트 33~35(`Lsd`/`Rsd`/`LFE2`), 표준 이름 스피커에도 걸리는 5° 스냅, realfft의 호출마다의 scratch 할당, 손상된 설계 파일(`latency_ms`, 채널 수, 극단적 biquad 계수)에 대한 하드닝.
+
+검증(Mac의 docker(socktainer), `rust:alpine`, 디버그): 새 시험 넷이 고치기 전에 실패했다(로그 시험은 로그가 없어서). 고친 뒤 단위 113, `tests/e2e.rs` 19, `tests/send.rs` 9(세 번 반복) 통과, clippy(`-D warnings`) 경고 없음. 릴리스 보정 E2E(`calibrates_a_simulated_room`, `--ignored`) 통과(로그: 21.7 ms, 1.5 ms 늦음). 샘플 시험, armv7은 돌리지 않았다.
