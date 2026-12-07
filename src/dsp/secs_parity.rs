@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use secs::types::ipc::{
-    CalibrateParams, ExportKind, ExportParams, JobEvent, ProjectNewParams, SampleLoadParams,
+    CalibrateParams, ExportKind, ExportParams, JobEvent, JobStatus, ProjectNewParams, SampleLoadParams,
 };
 use secs::{Engine, Request, Response, Secs};
 
@@ -34,7 +34,7 @@ fn run(engine: &Engine, request: Request) {
         other => panic!("unexpected response {other:?}"),
     };
     match engine.wait_job(job, Duration::from_secs(3600)).unwrap() {
-        JobEvent::Finished { .. } => {}
+        JobEvent::Finished { status: JobStatus::Succeeded, .. } => {}
         other => panic!("job ended with {other:?}"),
     }
 }

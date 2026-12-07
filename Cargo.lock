@@ -45,6 +45,7 @@ dependencies = [
  "realfft",
  "secs-audio",
  "serde_json",
+ "socket2",
  "sound-equalization-and-correction-system-rust-api",
  "truehd",
 ]

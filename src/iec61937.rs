@@ -5,7 +5,20 @@
 //! word holding two bitstream bytes most-significant first.
 
 pub const SYNC: [u8; 4] = [0x72, 0xF8, 0x1F, 0x4E]; // Pa = 0xF872, Pb = 0x4E1F as LE words
-const HEADER_BYTES: usize = 8;
+pub const HEADER_BYTES: usize = 8;
+
+/// Padded payload length in bytes declared by an 8-byte IEC 61937 preamble.
+pub fn burst_padded_len(header: &[u8]) -> usize {
+    let data_type = header[4] & 0x1F;
+    let pd = usize::from(u16::from_le_bytes([header[6], header[7]]));
+    // Pd counts bytes for E-AC-3, MAT and DTS-HD, bits for the older types.
+    let len = if matches!(data_type, DATA_TYPE_EAC3 | DATA_TYPE_MAT | DATA_TYPE_DTS_HD) {
+        pd
+    } else {
+        pd.div_ceil(8)
+    };
+    len + (len & 1)
+}
 
 pub const DATA_TYPE_AC3: u8 = 0x01;
 pub const DATA_TYPE_EAC3: u8 = 0x15;
@@ -27,6 +40,20 @@ impl Depacketizer {
         self.buf.drain(..self.pos);
         self.pos = 0;
         self.buf.extend_from_slice(pcm);
+    }
+
+    fn clear(&mut self) {
+        self.buf.clear();
+        self.pos = 0;
+    }
+
+    /// Whether the depacketizer is currently parked on an incomplete
+    /// high-bitrate (MAT or DTS-HD) burst waiting for the rest of its payload.
+    fn pending_high_bitrate(&self) -> bool {
+        let rest = &self.buf[self.pos..];
+        rest.len() >= HEADER_BYTES
+            && rest[..4] == SYNC
+            && matches!(rest[4] & 0x1F, DATA_TYPE_MAT | DATA_TYPE_DTS_HD)
     }
 
     /// Returns the next complete burst as (data type, payload in bitstream
@@ -95,6 +122,7 @@ pub struct Capture {
 
 impl Capture {
     pub fn new(channels: usize, rate: u32) -> Self {
+        assert!(channels >= 2, "capture requires at least two channels");
         let bytes_per_second = u64::from(rate) * channels as u64 * 2;
         Self {
             channels,
@@ -130,11 +158,20 @@ impl Capture {
             while let Some((data_type, _)) = self.all.next_burst() {
                 if matches!(data_type, DATA_TYPE_MAT | DATA_TYPE_DTS_HD) {
                     self.since_high_bitrate = 0;
+                    self.pair.clear();
                     return Some((data_type, &self.all.payload));
                 }
             }
+            if self.all.pending_high_bitrate() {
+                self.since_high_bitrate = 0;
+                self.pair.clear();
+                return None;
+            }
         }
         while let Some((data_type, _)) = self.pair.next_burst() {
+            if self.channels > 2 && matches!(data_type, DATA_TYPE_MAT | DATA_TYPE_DTS_HD) {
+                continue;
+            }
             if self.since_high_bitrate >= self.holdoff {
                 return Some((data_type, &self.pair.payload));
             }
@@ -266,6 +303,29 @@ mod tests {
         capture.feed(&[burst(DATA_TYPE_MAT, 64, &payload), vec![0; 64]].concat());
         let got = collect_capture(&mut capture);
         assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0, DATA_TYPE_MAT);
+    }
+
+    #[test]
+    fn split_high_bitrate_burst_suppresses_coincidental_stereo_syncs() {
+        // Put a valid-looking E-AC-3 burst in channels 0-1 of the first part of
+        // a MAT payload, and feed the MAT burst in smaller chunks like main.rs.
+        let fake = burst(DATA_TYPE_EAC3, 4, &[1, 2, 3, 4]);
+        let mut payload = vec![0u8; 4096];
+        for (i, frame) in fake.chunks(4).enumerate() {
+            // Channels 0-1 of each 8-channel (16-byte) frame, after the 8-byte
+            // MAT preamble (which takes the first half of frame 0).
+            let at = (i + 1) * 16 - 8;
+            payload[at..at + frame.len()].copy_from_slice(frame);
+        }
+        let mat = [burst(DATA_TYPE_MAT, payload.len() as u16, &payload), vec![0u8; 64]].concat();
+        let mut capture = Capture::new(8, 192_000);
+        let mut got = Vec::new();
+        for chunk in mat.chunks(512) {
+            capture.feed(chunk);
+            got.extend(collect_capture(&mut capture));
+        }
+        assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(got[0].0, DATA_TYPE_MAT);
     }
     #[test]

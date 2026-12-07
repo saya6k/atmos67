@@ -29,6 +29,7 @@ pub struct Convolver {
 impl Convolver {
     /// A convolver with `taps` that processes `block` samples at a time.
     pub fn new(taps: &[f64], block: usize) -> Self {
+        assert!(block > 0, "convolution block size must be nonzero");
         let mut planner = RealFftPlanner::new();
         let forward = planner.plan_fft_forward(2 * block);
         let inverse = planner.plan_fft_inverse(2 * block);

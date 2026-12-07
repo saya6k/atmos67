@@ -128,16 +128,29 @@ pub fn measure(control: &Path, capture: &[String], channel: usize) -> Result<f64
     let (stop_tx, stop_rx) = mpsc::channel::<()>();
     let recorder = thread::spawn(move || {
         let (mut bytes, mut reads, mut chunk) = (Vec::new(), Vec::new(), [0u8; 4096]);
+        let mut capture_error: Option<String> = None;
         while stop_rx.try_recv().is_err() {
             match stdout.read(&mut chunk) {
-                Ok(0) | Err(_) => break,
+                Ok(0) => {
+                    if stop_rx.try_recv().is_err() {
+                        capture_error = Some("the microphone stopped before the measurement ended".into());
+                    }
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    if stop_rx.try_recv().is_err() {
+                        capture_error = Some(format!("reading microphone: {e}"));
+                    }
+                    break;
+                }
                 Ok(n) => {
                     bytes.extend_from_slice(&chunk[..n]);
                     reads.push((now(), bytes.len() / 4));
                 }
             }
         }
-        (bytes, reads)
+        (bytes, reads, capture_error)
     });
     // Let the recording settle before the sweep.
     thread::sleep(Duration::from_millis(500));
@@ -153,9 +166,12 @@ pub fn measure(control: &Path, capture: &[String], channel: usize) -> Result<f64
     thread::sleep(TAIL);
     let _ = stop_tx.send(());
     drop(recording);
-    let (bytes, reads) = recorder.join().map_err(|_| "recorder failed")?;
+    let (bytes, reads, capture_error) = recorder.join().map_err(|_| "recorder failed")?;
     if overrun.seen_by_end() {
         return Err("the microphone's capture overran; measure again".into());
+    }
+    if let Some(error) = capture_error {
+        return Err(error.into());
     }
     let recording: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
     if recording.iter().all(|s| s.abs() < 1e-4) {
@@ -198,5 +214,38 @@ mod tests {
         let first = first_sample_time(&reads);
         let want = (start + TAI_MINUS_UTC) * RATE;
         assert!((first - want - 48.0).abs() < 1.0, "{}", first - want);
+    }
+
+    #[test]
+    fn refuses_a_microphone_that_exits_early() {
+        use std::os::unix::net::UnixListener;
+        let path = std::env::temp_dir().join(format!("atmos67-latency-eof-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut sock, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(sock.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line.starts_with("channels") {
+                    sock.write_all(b"ok 1\n").unwrap();
+                } else {
+                    let frames: usize = line.split_whitespace().nth(2).unwrap().parse().unwrap();
+                    let mut sink = vec![0u8; frames * 4];
+                    reader.read_exact(&mut sink).unwrap();
+                    sock.write_all(b"ok 1000000\n").unwrap();
+                }
+            }
+        });
+        let noise = std::env::temp_dir().join(format!("atmos67-latency-noise-{}", std::process::id()));
+        let samples: Vec<u8> = (0..1024).flat_map(|_| 0.01f32.to_le_bytes()).collect();
+        std::fs::write(&noise, samples).unwrap();
+        let capture = vec!["cat".into(), noise.display().to_string()];
+        let err = measure(&path, &capture, 0).unwrap_err();
+        server.join().unwrap();
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&noise);
+        assert!(err.to_string().contains("stopped"), "{err}");
     }
 }

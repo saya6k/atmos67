@@ -98,9 +98,15 @@ fn parse(text: &str, folder: &Path) -> Result<Config> {
                 _ => {}
             },
             "filters" => {
+                if config.filters.contains_key(key) {
+                    return Err(at(format!("duplicate filter {key}").into()));
+                }
                 config.filters.insert(key.into(), filter(&json(item).map_err(at)?, folder).map_err(at)?);
             }
             "mixers" => {
+                if config.mixers.contains_key(key) {
+                    return Err(at(format!("duplicate mixer {key}").into()));
+                }
                 config.mixers.insert(key.into(), mixer(&json(item).map_err(at)?).map_err(at)?);
             }
             _ => {}
@@ -142,10 +148,11 @@ fn gain(value: &Value) -> Result<f64> {
         return Ok(0.0);
     }
     let gain = number(value, "gain")?;
-    let linear = match value["scale"].as_str() {
-        None | Some("dB") => 10f64.powf(gain / 20.0),
-        Some("linear") => gain,
-        Some(other) => return Err(format!("gain scale {other}").into()),
+    let linear = match &value["scale"] {
+        Value::Null => 10f64.powf(gain / 20.0),
+        Value::String(s) if s == "dB" => 10f64.powf(gain / 20.0),
+        Value::String(s) if s == "linear" => gain,
+        other => return Err(format!("gain scale {other}").into()),
     };
     if !linear.is_finite() {
         return Err(format!("invalid gain {gain}").into());
@@ -204,7 +211,11 @@ fn filter(spec: &Value, folder: &Path) -> Result<Filter> {
             )
         }
         "Conv" => {
-            if subtype()? != "Wav" || p["channel"].as_u64().unwrap_or(0) != 0 {
+            let channel = match &p["channel"] {
+                Value::Null => 0,
+                value => count(value)?,
+            };
+            if subtype()? != "Wav" || channel != 0 {
                 return Err("only mono Wav convolution is supported".into());
             }
             Filter::Conv(wav_samples(&fs::read(folder.join(text(p, "filename")?))?)?)
@@ -214,10 +225,11 @@ fn filter(spec: &Value, folder: &Path) -> Result<Filter> {
                 return Err("subsample delay is not supported".into());
             }
             let delay = number(p, "delay")?;
-            let samples = match p["unit"].as_str() {
-                Some("samples") => delay,
-                None | Some("ms") => delay / 1000.0 * RATE,
-                Some(other) => return Err(format!("delay unit {other}").into()),
+            let samples = match &p["unit"] {
+                Value::Null => delay / 1000.0 * RATE,
+                Value::String(s) if s == "ms" => delay / 1000.0 * RATE,
+                Value::String(s) if s == "samples" => delay,
+                other => return Err(format!("delay unit {other}").into()),
             };
             if !(0.0..=MAX_DELAY_SAMPLES).contains(&samples) {
                 return Err(format!("delay {delay} out of range").into());
@@ -302,7 +314,19 @@ pub fn wav_samples(bytes: &[u8]) -> Result<Vec<f64>> {
                 if !float_mono {
                     return Err("only mono 32-bit float WAV is supported".into());
                 }
-                return Ok(body.as_chunks::<4>().0.iter().map(|b| f64::from(f32::from_le_bytes(*b))).collect());
+                if !body.len().is_multiple_of(4) {
+                    return Err("truncated WAV sample data".into());
+                }
+                let samples: Vec<f64> = body
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|b| f64::from(f32::from_le_bytes(*b)))
+                    .collect();
+                if !samples.iter().all(|s| s.is_finite()) {
+                    return Err("WAV coefficients are not finite".into());
+                }
+                return Ok(samples);
             }
             _ => {}
         }
@@ -346,6 +370,9 @@ pub struct Pipeline {
 
 impl Pipeline {
     pub fn new(config: &Config, block: usize) -> Result<Pipeline> {
+        if block == 0 {
+            return Err("block size must be nonzero".into());
+        }
         let mut channels = config.capture_channels;
         let mut stages = Vec::new();
         // One set of transformed taps per convolution filter.
@@ -572,9 +599,36 @@ pipeline:
             r#"  x: {"type": "Biquad", "parameters": {"type": "Allpass", "freq": 1000, "q": 1e-310}}"#,
             // Counts a damaged file could make us allocate for.
             r#"  x: {"type": "BiquadCombo", "parameters": {"type": "ButterworthLowpass", "freq": 100, "order": 10000000000}}"#,
+            // Wrong JSON types must not silently fall back to defaults.
+            r#"  x: {"type": "Gain", "parameters": {"gain": 0, "scale": 123}}"#,
+            r#"  x: {"type": "Delay", "parameters": {"delay": 1, "unit": 123}}"#,
+            r#"  x: {"type": "Conv", "parameters": {"type": "Wav", "filename": "x.wav", "channel": -1}}"#,
         ] {
             let text = format!("devices:\n  samplerate: 48000\n  capture: {{\"channels\": 2}}\nfilters:\n{line}\n");
             assert!(parse(&text, Path::new(".")).is_err(), "{line}");
         }
+        // Duplicate filter names and zero block size are rejected.
+        let dup = "devices:\n  samplerate: 48000\n  capture: {\"channels\": 2}\nfilters:\n  \
+            x: {\"type\": \"Gain\", \"parameters\": {\"gain\": -1}}\n  \
+            x: {\"type\": \"Gain\", \"parameters\": {\"gain\": -2}}\n";
+        assert!(parse(dup, Path::new(".")).is_err());
+        let ok = parse("devices:\n  samplerate: 48000\n  capture: {\"channels\": 2}\npipeline:\n", Path::new(".")).unwrap();
+        assert!(Pipeline::new(&ok, 0).is_err());
+        // Non-finite FIR taps in a WAV are rejected.
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&40u32.to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&3u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&48_000u32.to_le_bytes());
+        wav.extend_from_slice(&(48_000u32 * 4).to_le_bytes());
+        wav.extend_from_slice(&4u16.to_le_bytes());
+        wav.extend_from_slice(&32u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&4u32.to_le_bytes());
+        wav.extend_from_slice(&f32::NAN.to_le_bytes());
+        assert!(wav_samples(&wav).is_err());
     }
 }

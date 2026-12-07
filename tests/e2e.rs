@@ -280,6 +280,112 @@ fn upmixed_pcm_fills_the_centre_and_keeps_the_timing() {
         let amplitude = tone_in(&upmixed, 6, channel, 1000.0, 4_800, 9_600);
         assert!(amplitude < 0.0025, "channel {channel} at {amplitude}");
     }
+    // Pure PCM with --upmix flushes at EOF to the same length as plain PCM.
+    assert_eq!(run(&[&args[..], &["--upmix"]].concat(), &pcm).len(), run(&args, &pcm).len());
+    // After the bitstream, the resumed PCM has no silence hole cut into it.
+    let marked = run(&[&args[..], &["--upmix", "--pcm-channel"]].concat(), &input);
+    let frames: Vec<&[f32; 7]> = marked.as_chunks::<7>().0.iter().collect();
+    let resumed = frames.iter().enumerate().skip(19_200 + 19_968).find(|(_, f)| f[6] == 1.0).unwrap().0;
+    assert!(frames[resumed..].iter().all(|f| f[6] == 1.0), "silence hole cut into resumed upmixed PCM");
+}
+
+#[test]
+fn multichannel_lpcm_routes_each_order_and_resamples() {
+    // 5.1 tones: FL FR FC LFE SL SR = TONES[0..6].
+    // Test ALSA (default), SMPTE, and CEA channel orders in FLOAT_LE at 96 kHz
+    // and S32_LE at 48 kHz, plus --pcm-channel marking.
+    let cases: [(&str, [usize; 6]); 3] = [
+        ("alsa", [0, 1, 4, 5, 2, 3]),  // FL FR SL SR FC LFE -> input slots for TONES
+        ("smpte", [0, 1, 2, 3, 4, 5]), // FL FR FC LFE SL SR
+        ("cea", [0, 1, 3, 2, 4, 5]),   // FL FR LFE FC SL SR
+    ];
+    for (order, map) in cases {
+        let rate = if order == "alsa" { 96_000.0 } else { 48_000.0 };
+        let frames = (0.4 * rate) as usize;
+        let mut raw = Vec::with_capacity(frames * 6 * 4);
+        for i in 0..frames {
+            for &tone_idx in &map {
+                let s = (0.25 * (2.0 * std::f64::consts::PI * TONES[tone_idx] * i as f64 / rate).sin()) as f32;
+                if order == "smpte" {
+                    raw.extend_from_slice(&((s * 2_147_483_647.0).round() as i32).to_le_bytes());
+                } else {
+                    raw.extend_from_slice(&s.to_le_bytes());
+                }
+            }
+        }
+        let format = if order == "smpte" { "S32_LE" } else { "FLOAT_LE" };
+        let rate_str = (rate as u32).to_string();
+        let samples = run(
+            &[
+                "--layout", "5.1",
+                "--input-channels", "6",
+                "--input-rate", &rate_str,
+                "--input-format", format,
+                "--pcm-order", order,
+            ],
+            &raw,
+        );
+        assert!(samples.len() >= 19_000 * 6, "{order}: {} frames", samples.len() / 6);
+        for (channel, own) in TONES.iter().enumerate() {
+            for hz in TONES {
+                let amplitude = tone(&samples, 6, channel, hz);
+                if hz == *own {
+                    assert!((amplitude - 0.25).abs() < 0.01, "{order} ch{channel}: {hz} Hz at {amplitude}");
+                } else {
+                    assert!(amplitude < 0.002, "{order} ch{channel}: {hz} Hz leaks at {amplitude}");
+                }
+            }
+        }
+    }
+
+    // 7.1 S16_LE LPCM in ALSA order (FL FR BL BR FC LFE SL SR) onto 7.1.4 with
+    // --pcm-channel: every channel lands on its speaker and marks PCM = 1.0.
+    let freqs_7_1 = [300.0, 450.0, 600.0, 60.0, 750.0, 900.0, 1050.0, 1200.0]; // FL FR FC LFE Lb Rb Ls Rs
+    let alsa_7_1 = [0, 1, 4, 5, 2, 3, 6, 7]; // FL FR BL BR FC LFE SL SR
+    let frames = 19_200usize;
+    let mut pcm8 = Vec::with_capacity(frames * 8 * 2);
+    for i in 0..frames {
+        for &idx in &alsa_7_1 {
+            let s = (0.25 * (2.0 * std::f64::consts::PI * freqs_7_1[idx] * i as f64 / 48_000.0).sin()) as f32;
+            pcm8.extend_from_slice(&((s * 32_767.0).round() as i16).to_le_bytes());
+        }
+    }
+    let marked = run(
+        &["--layout", "7.1.4", "--input-channels", "8", "--input-rate", "48000", "--pcm-channel"],
+        &pcm8,
+    );
+    let out_frames = marked.len() / 13;
+    assert!((19_190..=19_200).contains(&out_frames), "{out_frames} frames");
+    assert!(marked.as_chunks::<13>().0.iter().all(|f| f[12] == 1.0));
+    for (channel, own) in freqs_7_1.iter().enumerate() {
+        let amp = tone(&marked, 13, channel, *own);
+        assert!((amp - 0.25).abs() < 0.01, "7.1 ch{channel}: {own} Hz at {amp}");
+    }
+    for top in 8..12 {
+        assert!(marked.as_chunks::<13>().0.iter().all(|f| f[top] == 0.0), "top {top} not silent");
+    }
+}
+
+#[test]
+fn truehd_between_eight_channel_s16_lpcm_never_plays_bitstream_as_pcm() {
+    let frames = 192_000 * 3 / 10; // 0.3 s at 192 kHz = 57,600 input frames (14,400 @ 48 kHz)
+    let mut pcm8 = Vec::with_capacity(frames * 8 * 2);
+    for i in 0..frames {
+        let s = (0.25 * (2.0 * std::f64::consts::PI * 1000.0 * i as f64 / 192_000.0).sin()) as f32;
+        let sample = (s * 32_767.0).round() as i16;
+        // Put 1 kHz on FL (ch 0) only; other channels silent.
+        pcm8.extend_from_slice(&sample.to_le_bytes());
+        pcm8.extend_from_slice(&[0u8; 14]);
+    }
+    let truehd = include_bytes!("fixtures/tones-truehd-5.1.spdif");
+    let input = [&pcm8[..], truehd, &pcm8[..]].concat();
+    let samples = run(&["--layout", "5.1", "--input-channels", "8"], &input);
+    // Compressed TrueHD played as PCM would hit near full scale (> 0.8).
+    let peak = samples.iter().fold(0f32, |m, s| m.max(s.abs()));
+    assert!(peak < 0.35, "bitstream leaked as PCM: peak {peak}");
+    // Initial 1 kHz LPCM reaches FL alone.
+    assert!((tone_in(&samples, 6, 0, 1000.0, 2_400, 4_800) - 0.25).abs() < 0.02);
+    assert!(tone_in(&samples, 6, 1, 1000.0, 2_400, 4_800) < 0.005);
 }
 
 /// Amplitude of the `hz` component of one channel between `start` and

@@ -129,17 +129,19 @@ pub struct Room {
 
 impl Room {
     pub fn new(layout: &Layout) -> Self {
-        let mut targets: Vec<(usize, [f32; 3], u8)> = layout
+        let mut speakers: Vec<(usize, &str, [f32; 3])> = layout
             .speakers
             .iter()
             .enumerate()
             .filter(|(_, speaker)| !speaker.lfe)
-            .map(|(channel, speaker)| {
-                let target = target(speaker.direction);
-                (channel, target, class(target))
-            })
+            .map(|(channel, speaker)| (channel, speaker.name.as_str(), target(speaker.direction)))
             .collect();
+        let mut targets: Vec<(usize, [f32; 3], u8)> =
+            speakers.iter().map(|&(channel, _, pos)| (channel, pos, 0)).collect();
         merge_rows(&mut targets);
+        for ((_, name, _), (_, pos, zone_class)) in speakers.drain(..).zip(&mut targets) {
+            *zone_class = speaker_class(name, *pos);
+        }
         let mut snap = SNAP_TARGETS.to_vec();
         // Centre, then descending z, descending y and ascending x.
         let first = |p: &[f32; 3]| [[0.5, 0., 0.], [0.5, 0., 1.], [0.5, 0., -1.]].iter().position(|f| f == p);
@@ -247,6 +249,20 @@ fn target([right, front, up]: [f64; 3]) -> [f32; 3] {
     [x, y, z].map(|v| (v * 1e4).round() as f32 / 1e4)
 }
 
+fn speaker_class(name: &str, pos: [f32; 3]) -> u8 {
+    if pos[2] != 0. {
+        return ELEVATED;
+    }
+    match crate::layout::canonical(name) {
+        "FC" => CENTRE,
+        "FL" | "FR" | "FLC" | "FRC" => FRONT,
+        "Lw" | "Rw" => WIDE,
+        "Ls" | "Rs" => SIDE,
+        "Lb" | "Rb" | "Cs" => BACK,
+        _ => class(pos),
+    }
+}
+
 fn class([x, y, z]: [f32; 3]) -> u8 {
     match () {
         _ if z != 0. => ELEVATED,
@@ -351,7 +367,7 @@ fn normalized<T: Into<f64> + Copy>(gains: &[T]) -> Vec<f64> {
 /// Divergence panner (pseudocode 15): two sources spread along x, kept inside the room.
 fn divergence(targets: &[[f32; 3]], object: &Object) -> Vec<f32> {
     let [x, y, z] = object.position;
-    let spread = object.divergence.min(1. - (x - 0.5).abs() * 2.);
+    let spread = object.divergence.min((1. - (x - 0.5).abs() * 2.).max(0.));
     let (left, right) = (
         pan_x(targets, x - spread / 2.),
         pan_x(targets, x + spread / 2.),
@@ -396,7 +412,7 @@ fn fade(position: f64, size: f64, min: f64) -> f64 {
 /// Size panner (TS 103 448 clause 5.2.3) for layouts without bottom speakers.
 fn size(targets: &[[f32; 3]], object: &Object) -> Vec<f32> {
     const COUNTS: [usize; 3] = [20, 20, 8];
-    let [x, y, z] = object.position.map(|p| f64::from(p).max(0.));
+    let [x, y, z] = object.position.map(|p| f64::from(p).clamp(0., 1.));
     let size = object.size.map(|w| size_scale(w.into()));
     let bound = |axis: usize| size[axis].max(2. / (COUNTS[axis] - 1) as f64);
     let lb = [bound(0), bound(1), bound(2)];
@@ -430,7 +446,7 @@ fn size(targets: &[[f32; 3]], object: &Object) -> Vec<f32> {
         })
         .collect();
     let inside: Vec<f64> = (0..targets.len())
-        .map(|j| (w[0][j] * w[1][j] * w[2][j]).powf(1. / p))
+        .map(|j| w[0][j] * w[1][j] * w[2][j])
         .collect();
     let inside = normalized(&inside);
 
@@ -658,5 +674,40 @@ mod tests {
         let small = Room::new(&preset("5.1"));
         let trim = trim_gain(None, 0, small.trim_layout(&back), back.position);
         assert!(close(trim, 10f32.powf(-3.0 / 20.0)), "{trim}");
+    }
+
+    #[test]
+    fn size_inside_the_room_stays_localized_and_finite() {
+        let layout = preset("7.1.4");
+        let room = Room::new(&layout);
+        let mut inside = Object::point([0.25, 0.25, 0.5]);
+        inside.size = [0.15; 3];
+        let gains = room.gains(&inside);
+        assert!(close(power(&gains), 1.0), "{gains:?}");
+        assert!(gains[named(&layout, "TFL")] > 0.6, "{gains:?}");
+        assert!(gains[named(&layout, "TBR")] < 0.05, "{gains:?}");
+
+        let mut out_of_bounds = Object::point([1.2, 0.5, 0.5]);
+        out_of_bounds.size = [0.3; 3];
+        let gains = room.gains(&out_of_bounds);
+        assert!(gains.iter().all(|g| g.is_finite()), "{gains:?}");
+        assert!(close(power(&gains), 1.0), "{gains:?}");
+    }
+
+    #[test]
+    fn wide_front_speakers_stay_in_the_front_zone() {
+        use crate::layout::{Speaker, direction};
+        let layout = Layout {
+            speakers: vec![
+                Speaker { name: "FL".into(), direction: direction(-35.0, 0.0), lfe: false },
+                Speaker { name: "FR".into(), direction: direction(35.0, 0.0), lfe: false },
+                Speaker { name: "FC".into(), direction: direction(0.0, 0.0), lfe: false },
+            ],
+        };
+        let room = Room::new(&layout);
+        let mut screen = Object::point([0.0, 1.0, 0.0]);
+        screen.zone = 4; // screen only: must not exclude FL/FR
+        assert_eq!(active(&room.gains(&screen)), [0]);
+        assert_eq!(room.trim_layout(&Object::point([0.5, 0.5, 0.0])).mid, 0);
     }
 }

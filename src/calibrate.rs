@@ -29,7 +29,7 @@ use secs::types::ipc::{
 };
 use secs::{Engine, EngineBuilder, Request, Response, Secs};
 
-use crate::measure::{Backend, OUTPUT_ID};
+use crate::measure::{Backend, INPUT_ID, OUTPUT_ID};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -117,6 +117,9 @@ pub fn start(options: &Options, outputs: &[String], microphone_calibration: Opti
     fs::create_dir_all(&options.project)?;
     let mains: Vec<&String> = outputs.iter().filter(|r| !r.starts_with("SW")).collect();
     let subs = outputs.len() - mains.len();
+    if subs > crate::dsp::manual::MAX_SUBS {
+        return Err(format!("{subs} subwoofers; at most {}", crate::dsp::manual::MAX_SUBS).into());
+    }
     let engine = engine(options, outputs.len());
     // The broadest preset, trimmed to the mains the sender has.
     call(
@@ -166,7 +169,7 @@ pub fn start(options: &Options, outputs: &[String], microphone_calibration: Opti
         &engine,
         Request::MeasureConfigure(MeasureConfigureParams {
             method: "native".into(),
-            input_device: Some(options.microphone.clone()),
+            input_device: Some(INPUT_ID.into()),
             output_device: Some(OUTPUT_ID.into()),
             input_channel: Some(1),
             output_channels,

@@ -42,11 +42,21 @@ impl Mat {
 
     fn stream(&mut self, mut bytes: &[u8], out: &mut Vec<u8>) {
         if !self.synced {
-            // A major sync starts four bytes into its access unit.
+            // A major sync starts four bytes into its access unit, on a 16-bit
+            // word boundary, and its length word counts at least two words.
             self.held.extend_from_slice(bytes);
-            let Some(sync) = self.held.windows(4).skip(4).position(|w| w == MAJOR_SYNC) else {
-                let keep = self.held.len().min(MAJOR_SYNC.len() + 3);
-                self.held.drain(..self.held.len() - keep);
+            let sync = if self.held.len() >= 8 {
+                (0..=self.held.len() - 8).step_by(2).find(|&i| {
+                    self.held[i + 4..i + 8] == MAJOR_SYNC
+                        && (u16::from_be_bytes([self.held[i], self.held[i + 1]]) & 0x0FFF) >= 2
+                })
+            } else {
+                None
+            };
+            let Some(sync) = sync else {
+                // Keep an even prefix so the next chunk stays 16-bit aligned.
+                let drop = self.held.len().saturating_sub(6) & !1;
+                self.held.drain(..drop);
                 return;
             };
             let rest = self.held.split_off(sync);
@@ -65,9 +75,14 @@ impl Mat {
                 return;
             };
             if header != [0, 0] {
-                out.extend_from_slice(&header);
                 let words = usize::from(u16::from_be_bytes(header) & 0x0FFF);
-                self.remaining = (words * 2).saturating_sub(2);
+                if words < 2 {
+                    self.synced = false;
+                    self.remaining = 0;
+                    return self.stream(bytes, out);
+                }
+                out.extend_from_slice(&header);
+                self.remaining = words * 2 - 2;
             }
         }
     }
@@ -137,5 +152,22 @@ mod tests {
         frame[3] ^= 0xFF;
         assert!(Mat::default().push(&frame, &mut Vec::new()).is_err());
         assert!(Mat::default().push(&[0u8; 100], &mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn ignores_odd_offset_and_zero_length_major_syncs() {
+        // Odd-offset MAJOR_SYNC and zero-length header before a real 4-word AU.
+        let mut data = vec![0xAA; 20];
+        data[5..9].copy_from_slice(&MAJOR_SYNC); // odd offset
+        let mut zero_len = vec![0x00, 0x00, 0x00, 0x00];
+        zero_len.extend_from_slice(&MAJOR_SYNC);
+        let mut valid = vec![0x00, 0x04, 0x11, 0x22];
+        valid.extend_from_slice(&MAJOR_SYNC);
+        data.extend_from_slice(&zero_len);
+        data.extend_from_slice(&valid);
+        let mut mat = Mat::default();
+        let mut out = Vec::new();
+        mat.stream(&data, &mut out);
+        assert_eq!(out, valid);
     }
 }

@@ -25,8 +25,8 @@ arecord ─> atmos67 ─> CamillaDSP ─> RAVENNA ALSA 장치 ─> AES67 (RTP)
 | TrueHD | 채널 베드 | truehd |
 | DTS, DTS-HD High Resolution, DTS-HD Master Audio | 채널 베드 | FFmpeg |
 | DTS:X | 표준 프레젠테이션은 7.1.4(7.1 베드와 천장 4채널). 패키지의 FFmpeg에 FFmpeg 본가의 높이 채널 디코더(아래)를 넣었을 때만입니다. 객체가 실린 대체 프레젠테이션(IMAX 등)과 패치 없는 FFmpeg는 7.1 베드만 내고, 객체를 렌더하지 않는다고 알립니다. | FFmpeg |
-| 스테레오 PCM (Kodi가 직접 재생하는 음악, 메뉴 효과음) | 앞 스피커 두 개(FL, FR)로. `--upmix`를 주면 7.1로 업믹스해 배치 전체로 펼칩니다(아래 "스테레오 업믹스"). 보정과 베이스 매니지먼트가 함께 적용됩니다. 16비트·32비트·float, 48 kHz가 아니면 48 kHz로 바꿉니다. | FFmpeg (libswresample, libavfilter `surround`) |
-| MAT 2.0 PCM (Apple TV 등의 Atmos), 멀티채널 LPCM | 미지원. 무음을 냅니다. | |
+| 스테레오·멀티채널 LPCM (2~8채널, Kodi가 직접 디코딩하는 FLAC·Opus·AAC·LPCM과 메뉴 효과음) | 채널 베드로 렌더하고 보정과 베이스 매니지먼트를 함께 적용합니다. 16비트·32비트·float, 48 kHz가 아니면 48 kHz로 바꿉니다. 스테레오에 `--upmix`를 주면 7.1로 업믹스해 배치 전체로 펼칩니다(아래 "스테레오 업믹스"). 멀티채널 순서는 `--pcm-order`(`alsa` 기본, `smpte`, `cea`)로 고릅니다(2026-12-07, 단위·합성 E2E 시험으로만 확인했고 실기 Kodi 루프백 채널 순서는 아직 확인하지 않았습니다). | FFmpeg (libswresample, libavfilter `surround`) |
+| MAT 2.0 PCM (Apple TV 등의 Atmos) | 미지원. 무음을 냅니다. | |
 | 48 kHz가 아닌 비트스트림 | 미지원. 무음을 냅니다. | |
 
 **DTS:X 높이 채널.** FFmpeg 본가가 2026-10-26에 `dca` 디코더가 DTS:X 표준 프레젠테이션의 천장 4채널(TFL, TFR, TBL, TBR)을 읽도록 고쳤습니다(커밋 `1191609d38`, 아직 master에만 있음). 인코더가 각 높이를 아래 베드 스피커(L, R, Lsr, Rsr)에 −3 dB로 섞어 두는데, 디코더가 그것도 베드에서 빼 줍니다. 패키지는 그 커밋의 `libavcodec` 부분을 FFmpeg 8.0에 그대로 적용해 빌드합니다(`kodi-extras`의 `packages/atmos67/dtsx-heights.patch`). atmos67은 디코더가 주는 채널 배치를 그대로 스피커에 보내므로 코드를 바꿀 필요가 없었습니다. 같은 방법을 [SpatialAudioBridge](https://github.com/kristofferR/SpatialAudioBridge)와 AetherEngine의 FFmpegBuild도 씁니다. 실제 영화로는 확인하지 않았습니다.

@@ -1,8 +1,8 @@
-//! Reads HDMI capture (S16LE PCM, stereo or 8-channel, carrying IEC 61937
+//! Reads HDMI capture (S16LE PCM, 2- or 8-channel, carrying IEC 61937
 //! bursts) on stdin, decodes the audio and renders it to the given speaker
-//! layout, writing interleaved FLOAT32LE PCM on stdout. Stereo capture that
-//! carries plain PCM instead (in any of the formats `pcm` reads) is played
-//! as a stereo bed.
+//! layout, writing interleaved FLOAT32LE PCM on stdout. Plain stereo or
+//! multichannel LPCM (2 to 8 channels, in any of the formats `pcm` reads) is
+//! played as a channel bed.
 
 mod aes67;
 mod calibrate;
@@ -36,8 +36,8 @@ use render::{BedMix, Panner};
 use openjoc_api::OpenJocConfig;
 use openjoc_scene::SpeakerLayout;
 
-const USAGE: &str = "usage: atmos67 (--layout PRESET | --layout-file LAYOUT.json) [--input-channels 2|8] [--input-rate HZ]
-           [--input-format S16_LE|S32_LE|FLOAT_LE] [--pcm-channel] [--upmix] < capture > speakers.f32le
+const USAGE: &str = "usage: atmos67 (--layout PRESET | --layout-file LAYOUT.json) [--input-channels 2..8] [--input-rate HZ]
+           [--input-format S16_LE|S32_LE|FLOAT_LE] [--pcm-order alsa|smpte|cea] [--pcm-channel] [--upmix] < capture > speakers.f32le
        atmos67 (--layout PRESET | --layout-file LAYOUT.json) --aes67-sources > status.json
        atmos67 (--layout PRESET | --layout-file LAYOUT.json) --aes67-send --ptp-gmid ID [--ptp-domain N] [--aes67-address A.B.C.D] [--aes67-buffer-ms MS]
            [--dsp SECS_EXPORT_DIR] [--volume DB] [--control SOCKET] [--streams STREAMS.json] [--pcm-channel] < speakers.f32le
@@ -84,6 +84,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     // HDMI carries compressed audio at four times the 48 kHz audio rate.
     let mut input_rate = 192_000u32;
     let mut input_format = pcm::Format::S16;
+    let mut pcm_order = pcm::ChannelOrder::Alsa;
     let mut print_sources = false;
     let mut upmix = false;
     let mut send = false;
@@ -116,6 +117,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             "--input-channels" => input_channels = value()?.parse()?,
             "--input-rate" => input_rate = value()?.parse()?,
             "--input-format" => input_format = pcm::Format::parse(&value()?).ok_or(USAGE)?,
+            "--pcm-order" => pcm_order = pcm::ChannelOrder::parse(&value()?).ok_or(USAGE)?,
             "--aes67-sources" => print_sources = true,
             "--upmix" => upmix = true,
             "--aes67-send" => send = true,
@@ -155,14 +157,14 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
     }
     let speakers = speakers.ok_or(USAGE)?;
-    // Bitstreams come as 16-bit samples; other formats carry stereo PCM only.
-    let pcm_only = input_format != pcm::Format::S16;
+    // IEC 61937 bitstreams travel only in 16-bit 2- or 8-channel capture;
+    // any other format or channel count carries plain PCM throughout.
+    let can_carry_bitstream = input_format == pcm::Format::S16 && matches!(input_channels, 2 | 8);
     let modes = usize::from(print_sources) + usize::from(send) + usize::from(dsp_only) + usize::from(write_design.is_some());
     if modes > 1
         || (dsp.is_some() && !send && !dsp_only)
         || (base.is_some() && write_design.is_none())
-        || !matches!(input_channels, 2 | 8)
-        || pcm_only && input_channels != 2
+        || !(2..=8).contains(&input_channels)
         || input_rate == 0
         || send && send_config.gmid.is_empty()
         || dsp_only && send_config.pcm_channel
@@ -238,14 +240,16 @@ fn run() -> Result<(), Box<dyn Error>> {
         frames: 0,
         buf: Vec::new(),
     };
-    let mut capture = Capture::new(input_channels, input_rate);
-    // Plain PCM in stereo capture: told from bitstream in 16-bit capture, all
+    let mut capture = can_carry_bitstream.then(|| Capture::new(input_channels, input_rate));
+    // Plain PCM: told from bitstream in 16-bit 2- or 8-channel capture, all
     // of it otherwise.
-    let mut gate = (input_channels == 2 && !pcm_only).then(|| pcm::Gate::new(2, input_rate));
-    let mut stereo = if input_channels == 2 { Some(pcm::Stereo::new(input_format, input_rate)?) } else { None };
-    let stereo_bed = BedMix::new(&layout, &panner, &["FL", "FR"]);
-    // Upmixing for two speakers would only fold it back down.
-    let mut upmix = if upmix && stereo.is_some() && layout.speakers.len() > 2 {
+    let mut gate = can_carry_bitstream.then(|| pcm::Gate::new(input_channels, input_rate));
+    let mut pcm = pcm::Pcm::new(input_channels, input_format, input_rate)?;
+    let pcm_bed = BedMix::new(&layout, &panner, pcm_order.channels(input_channels));
+    // Upmixing applies only to stereo PCM, and two full-range speakers would
+    // only fold it back down.
+    let full_range = layout.speakers.iter().filter(|s| !s.lfe).count();
+    let mut upmix = if upmix && input_channels == 2 && full_range > 2 {
         Some(upmix::Upmix::new()?)
     } else {
         None
@@ -254,6 +258,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut upmixed = Vec::new();
     let (mut pcm_bytes, mut pcm_frames) = (Vec::new(), Vec::new());
     let mut pcm_reported = false;
+    let mut pcm_dropped_reported = false;
     let mut chunk = [0u8; 16384];
     let mut decoded = Vec::new();
     let mut input_bytes = 0u64;
@@ -267,102 +272,112 @@ fn run() -> Result<(), Box<dyn Error>> {
             break;
         }
         input_bytes += n as u64;
-        if let Some(stereo) = &mut stereo {
-            pcm_bytes.clear();
-            match &mut gate {
-                Some(gate) => gate.feed(&chunk[..n], &mut pcm_bytes),
-                None => pcm_bytes.extend_from_slice(&chunk[..n]),
-            }
-            if !pcm_bytes.is_empty() {
-                // The bitstream has ended: what its decoders hold plays first.
-                if last_burst_at.take().is_some() {
-                    end_bitstream(&mut eac3, &mut ac3, &mut dts, &mut truehd, &mut decoded);
-                }
-                output.write(&decoded, false)?;
-                decoded.clear();
-                if !pcm_reported {
-                    eprintln!("atmos67: playing stereo PCM");
-                    pcm_reported = true;
-                }
-                pcm_frames.clear();
-                stereo.push(&pcm_bytes, &mut pcm_frames)?;
-                match &mut upmix {
-                    Some(upmix) => {
-                        upmixed.clear();
-                        upmix.push(&pcm_frames, &mut upmixed)?;
-                        upmix_bed.mix(&upmixed, upmix::CHANNELS.len(), &mut decoded);
-                    }
-                    None => stereo_bed.mix(&pcm_frames, 2, &mut decoded),
-                }
-                output.write(&decoded, true)?;
-                decoded.clear();
-            }
+        pcm_bytes.clear();
+        match &mut gate {
+            Some(gate) => gate.feed(&chunk[..n], &mut pcm_bytes),
+            None => pcm_bytes.extend_from_slice(&chunk[..n]),
         }
-        if !pcm_only {
-            capture.feed(&chunk[..n]);
-        }
-        while let Some((data_type, payload)) = capture.next_burst() {
-            // DTS and DTS-HD share a decoder.
-            let decoder = if DATA_TYPE_DTS.contains(&data_type) { DATA_TYPE_DTS_HD } else { data_type };
-            let supported = matches!(decoder, DATA_TYPE_EAC3 | DATA_TYPE_AC3 | DATA_TYPE_MAT | DATA_TYPE_DTS_HD);
-            // Another format right after: what the last decoder holds plays first.
-            if supported && last_decoder.replace(decoder).is_some_and(|last| last != decoder) {
+        if !pcm_bytes.is_empty() {
+            // The bitstream has ended: what its decoders hold plays first.
+            if last_burst_at.take().is_some() {
                 end_bitstream(&mut eac3, &mut ac3, &mut dts, &mut truehd, &mut decoded);
             }
-            let result = match data_type {
-                DATA_TYPE_EAC3 => eac3.decode(payload, &layout, &panner, &mut decoded),
-                DATA_TYPE_AC3 => {
-                    Ffmpeg::get_or_open(&mut ac3, Id::AC3)?.decode(payload, &layout, &panner, &mut decoded)
+            output.write(&decoded, false)?;
+            decoded.clear();
+            if !pcm_reported {
+                // Fill the holdoff gap up to where this PCM begins, so the
+                // resumed PCM stays on the capture clock without a silence
+                // hole cut into it afterwards.
+                let pending = gate.as_ref().map_or(0, pcm::Gate::pending_bytes) as u64;
+                let due = frames_in(input_bytes.saturating_sub(pcm_bytes.len() as u64 + pending));
+                output.write_silence(due.saturating_sub(output.frames))?;
+                if !pcm_dropped_reported && !pcm_bed.dropped.is_empty() {
+                    eprintln!("atmos67: no speaker for {}", pcm_bed.dropped.join(", "));
+                    pcm_dropped_reported = true;
                 }
-                DATA_TYPE_MAT => truehd.decode(payload, &layout, &panner, &mut decoded),
-                DATA_TYPE_DTS_HD => match dts_hd_frame(payload) {
-                    Some(frame) => {
-                        Ffmpeg::get_or_open(&mut dts, Id::DTS)?.decode(frame, &layout, &panner, &mut decoded)
-                    }
-                    None => Err("malformed DTS-HD burst".to_owned()),
-                },
-                _ if DATA_TYPE_DTS.contains(&data_type) => {
-                    Ffmpeg::get_or_open(&mut dts, Id::DTS)?.decode(payload, &layout, &panner, &mut decoded)
+                if input_channels == 2 {
+                    eprintln!("atmos67: playing stereo PCM");
+                } else {
+                    eprintln!("atmos67: playing {input_channels}-channel PCM");
                 }
-                _ => {
-                    // Null/pause bursts (0, 3) are normal filler; report anything else once.
-                    if !matches!(data_type, 0 | 3) && last_skipped != Some(data_type) {
-                        eprintln!(
-                            "atmos67: skipping unsupported IEC 61937 data type {data_type:#04x}"
-                        );
-                        last_skipped = Some(data_type);
-                    }
-                    continue;
-                }
-            };
-            if !dts_x_reported && dts.as_ref().is_some_and(Ffmpeg::is_dts_x_without_heights) {
-                eprintln!("atmos67: DTS:X objects are not rendered; playing the channel bed");
-                dts_x_reported = true;
+                pcm_reported = true;
             }
-            match result {
-                Ok(()) => {
-                    if pcm_reported {
-                        pcm_reported = false;
-                        if let Some(stereo) = &mut stereo {
-                            let _ = stereo.reset();
-                        }
-                        // What the upmix holds of the PCM goes out before the
-                        // bitstream, which `decoded` holds but has not written.
-                        if let Some(upmix) = &mut upmix {
-                            upmixed.clear();
-                            upmix.finish(&mut upmixed)?;
-                            let mut tail = Vec::new();
-                            upmix_bed.mix(&upmixed, upmix::CHANNELS.len(), &mut tail);
-                            output.write(&tail, true)?;
-                        }
-                    }
-                    last_burst_at = Some(input_bytes);
+            pcm_frames.clear();
+            pcm.push(&pcm_bytes, &mut pcm_frames)?;
+            match &mut upmix {
+                Some(upmix) => {
+                    upmixed.clear();
+                    upmix.push(&pcm_frames, &mut upmixed)?;
+                    upmix_bed.mix(&upmixed, upmix::CHANNELS.len(), &mut decoded);
                 }
-                // A damaged burst must not end a live stream: it is dropped.
-                Err(message) => {
-                    if last_error.as_ref() != Some(&message) {
-                        eprintln!("atmos67: dropping access units: {message}");
-                        last_error = Some(message);
+                None => pcm_bed.mix(&pcm_frames, input_channels, &mut decoded),
+            }
+            output.write(&decoded, true)?;
+            decoded.clear();
+        }
+        if let Some(capture) = &mut capture {
+            capture.feed(&chunk[..n]);
+            while let Some((data_type, payload)) = capture.next_burst() {
+                // DTS and DTS-HD share a decoder.
+                let decoder = if DATA_TYPE_DTS.contains(&data_type) { DATA_TYPE_DTS_HD } else { data_type };
+                let supported = matches!(decoder, DATA_TYPE_EAC3 | DATA_TYPE_AC3 | DATA_TYPE_MAT | DATA_TYPE_DTS_HD);
+                // Another format right after: what the last decoder holds plays first.
+                if supported && last_decoder.replace(decoder).is_some_and(|last| last != decoder) {
+                    end_bitstream(&mut eac3, &mut ac3, &mut dts, &mut truehd, &mut decoded);
+                }
+                let result = match data_type {
+                    DATA_TYPE_EAC3 => eac3.decode(payload, &layout, &panner, &mut decoded),
+                    DATA_TYPE_AC3 => {
+                        Ffmpeg::get_or_open(&mut ac3, Id::AC3)?.decode(payload, &layout, &panner, &mut decoded)
+                    }
+                    DATA_TYPE_MAT => truehd.decode(payload, &layout, &panner, &mut decoded),
+                    DATA_TYPE_DTS_HD => match dts_hd_frame(payload) {
+                        Some(frame) => {
+                            Ffmpeg::get_or_open(&mut dts, Id::DTS)?.decode(frame, &layout, &panner, &mut decoded)
+                        }
+                        None => Err("malformed DTS-HD burst".to_owned()),
+                    },
+                    _ if DATA_TYPE_DTS.contains(&data_type) => {
+                        Ffmpeg::get_or_open(&mut dts, Id::DTS)?.decode(payload, &layout, &panner, &mut decoded)
+                    }
+                    _ => {
+                        // Null/pause bursts (0, 3) are normal filler; report anything else once.
+                        if !matches!(data_type, 0 | 3) && last_skipped != Some(data_type) {
+                            eprintln!(
+                                "atmos67: skipping unsupported IEC 61937 data type {data_type:#04x}"
+                            );
+                            last_skipped = Some(data_type);
+                        }
+                        continue;
+                    }
+                };
+                if !dts_x_reported && dts.as_ref().is_some_and(Ffmpeg::is_dts_x_without_heights) {
+                    eprintln!("atmos67: DTS:X objects are not rendered; playing the channel bed");
+                    dts_x_reported = true;
+                }
+                match result {
+                    Ok(()) => {
+                        if pcm_reported {
+                            pcm_reported = false;
+                            let _ = pcm.reset();
+                            // What the upmix holds of the PCM goes out before the
+                            // bitstream, which `decoded` holds but has not written.
+                            if let Some(upmix) = &mut upmix {
+                                upmixed.clear();
+                                upmix.finish(&mut upmixed)?;
+                                let mut tail = Vec::new();
+                                upmix_bed.mix(&upmixed, upmix::CHANNELS.len(), &mut tail);
+                                output.write(&tail, true)?;
+                            }
+                        }
+                        last_burst_at = Some(input_bytes);
+                    }
+                    // A damaged burst must not end a live stream: it is dropped.
+                    Err(message) => {
+                        if last_error.as_ref() != Some(&message) {
+                            eprintln!("atmos67: dropping access units: {message}");
+                            last_error = Some(message);
+                        }
                     }
                 }
             }
@@ -374,9 +389,23 @@ fn run() -> Result<(), Box<dyn Error>> {
         output.write(&decoded, false)?;
         decoded.clear();
         // The sink downstream runs on the capture clock. Whenever no audio was
-        // decoded (pause, PCM source, dropped bursts), fill the gap with silence.
-        let due = frames_in(input_bytes).saturating_sub(MAX_LAG_FRAMES);
-        output.write_silence(due.saturating_sub(output.frames))?;
+        // decoded (pause, dropped bursts, holdoff before PCM), fill the gap
+        // with silence, without cutting silence into active PCM while the
+        // gate, resampler or upmixer holds frames.
+        if pcm_bytes.is_empty() {
+            let held = upmix.as_ref().map_or(0, upmix::Upmix::held);
+            let due = frames_in(input_bytes).saturating_sub(MAX_LAG_FRAMES);
+            output.write_silence(due.saturating_sub(output.frames + held))?;
+        }
+    }
+    if pcm_reported
+        && let Some(upmix) = &mut upmix
+    {
+        upmixed.clear();
+        upmix.finish(&mut upmixed)?;
+        upmix_bed.mix(&upmixed, upmix::CHANNELS.len(), &mut decoded);
+        output.write(&decoded, true)?;
+        decoded.clear();
     }
     eac3.flush(&mut decoded);
     output.write(&decoded, false)?;
