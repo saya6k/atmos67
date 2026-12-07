@@ -236,12 +236,15 @@ fn truehd_atmos_objects_reach_the_speaker_they_name() {
             PRESET_7_1_4[index]
         };
         let own = PRESET_7_1_4.iter().position(|name| name == expected).unwrap();
-        let mut others = truehd.clone();
-        others.remove(own);
-        let leak = others.iter().cloned().fold(f64::MIN, f64::max);
+        let next = |levels: &[f64]| {
+            let mut others = levels.to_vec();
+            others.remove(own);
+            others.iter().cloned().fold(f64::MIN, f64::max)
+        };
+        let leak = next(&truehd);
         eprintln!(
-            "{expected}: TrueHD loudest {} at {:.1} dB (next {leak:.1} dB), E-AC-3 JOC loudest {}",
-            loudest(&truehd), truehd[own], loudest(&joc)
+            "{expected}: TrueHD loudest {} at {:.1} dB (next {leak:.1} dB), E-AC-3 JOC loudest {} ({expected} at {:.1} dB, next {:.1} dB)",
+            loudest(&truehd), truehd[own], loudest(&joc), joc[own], next(&joc)
         );
         assert_eq!(loudest(&truehd), *expected);
         assert!(truehd[own] > -40.0, "{expected} is too quiet");
