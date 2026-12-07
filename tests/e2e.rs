@@ -44,6 +44,16 @@ fn renders_joc_capture_to_custom_layout() {
 }
 
 #[test]
+fn what_openjoc_holds_plays_before_a_codec_that_follows_at_once() {
+    let joc = run(&["--layout", "5.1"], SPDIF);
+    assert!(joc[joc.len() - 1536 * 6..].iter().any(|s| s.abs() > 1e-4));
+    let ac3 = include_bytes!("fixtures/tones-ac3-5.1.spdif");
+    let both = run(&["--layout", "5.1"], &[SPDIF, ac3.as_slice()].concat());
+    assert!(both.len() > joc.len());
+    assert!(both[..joc.len()] == joc[..], "the E-AC-3 stream does not end where it should");
+}
+
+#[test]
 fn survives_a_corrupted_burst() {
     let mut damaged = SPDIF.to_vec();
     let burst = damaged.len() / 6;
@@ -96,7 +106,7 @@ fn prints_daemon_sources_for_the_layout() {
 
 #[test]
 fn refuses_a_volume_that_is_not_a_level() {
-    for volume in ["inf", "NaN"] {
+    for volume in ["inf", "NaN", "800"] {
         let output = Command::new(env!("CARGO_BIN_EXE_atmos67"))
             .args(["--layout", "5.1", "--aes67-send", "--ptp-gmid", "00-11-22-FF-FE-33-44-55", "--volume", volume])
             .stdin(Stdio::null())

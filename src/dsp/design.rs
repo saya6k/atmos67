@@ -62,15 +62,14 @@ impl Design {
             return Err("the configuration and secs-design.json disagree on the channel count".into());
         }
 
-        let routing = inputs
-            .iter()
-            .map(|role| {
-                labels
-                    .iter()
-                    .position(|label| canonical(label) == canonical(role))
-                    .ok_or_else(|| format!("design input {role} has no speaker in the layout"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        // Each input takes a speaker of its own, as the two of LFE1 and LFE2.
+        let mut routing = Vec::new();
+        for role in &inputs {
+            let speaker = (0..labels.len())
+                .find(|i| !routing.contains(i) && canonical(&labels[*i]) == canonical(role))
+                .ok_or_else(|| format!("design input {role} has no speaker in the layout"))?;
+            routing.push(speaker);
+        }
         if let Some((_, label)) = labels.iter().enumerate().find(|(index, _)| !routing.contains(index)) {
             return Err(format!("speaker {label} is not in the design").into());
         }

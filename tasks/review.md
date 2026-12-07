@@ -130,3 +130,24 @@
 
 
 검증(Mac의 docker(socktainer), `rust:alpine`, 디버그): 단위 84, `tests/e2e.rs` 16, `tests/send.rs` 7(세 번 반복) 통과. clippy(`-D warnings`) 경고 없음. socktainer에서는 `tests/send.rs`가 루프백 멀티캐스트 경로(`ip route add 224.0.0.0/4 dev lo`)를 두면 패킷을 하나도 받지 못하고, 경로를 두지 않으면(eth0의 멀티캐스트 루프) 통과했다. 컨테이너 메모리 기본 한도(1 GiB)로는 의존성 컴파일이 30분 넘게 스왑에 갇혀 `-m 6g`로 돌렸다. 샘플 시험, 보정 E2E, armv7은 돌리지 않았다.
+
+# agy 재리뷰 (2026-12-07)
+
+브랜치 `panning-and-review-fixes`. 위 수정이 들어간 뒤 agy(Gemini)에게 영역을 넷으로 나눠 다시 리뷰를 맡기고, 지적을 코드로 확인했다. decode 영역은 20분 제한에 걸려 결과 일부만 받았다.
+
+| 문제 | 고친 뒤 |
+|---|---|
+| `render.rs` `Panner`: 7.1.4의 Lb·Rb·TBL·TBR은 한 평면에 있어 겹치는 삼각형 넷이 모두 면이 됐고, 음원이 가장 깊이 든 하나를 골랐다. 고도 22.5°에서 방위 -170°(왼쪽 뒤)가 Lb 0.44, Rb 0.63, TBL 0.64를 받았고, 180°를 넘으면 TBL에서 TBR로 바로 바뀌었다. 7.1.6, 9.1.6의 옆면도 같은 모양이다. | 음원을 감싸는 삼각형의 게인을 분할마다 하나씩 모아 평균한다. 모서리에서는 양쪽 삼각형이 같은 값을 주므로 다른 면에서는 결과가 그대로다. 시험 `a_flat_back_wall_pans_symmetrically_and_smoothly`. |
+| `--crossover`, `--trim`, `--delay`가 `NaN`, `inf`, 24 kHz 이상이나 0 이하의 크로스오버를 받아, 설정에 `NaN`을 쓰거나 발산하는 필터를 만들었다. | `manual::write`가 거부한다. |
+| LFE1과 LFE2가 있는 배치: 수동 설계는 첫 LFE만 서브 버스에 넣었고, `Design::load`는 두 LFE 입력을 같은 스피커에 이어 "speaker LFE2 is not in the design"으로 실패했다. `--streams`도 LFE2를 LFE1으로 보냈다. | 모든 LFE를 버스에 넣고, 설계 입력마다 아직 안 쓴 스피커를 잇는다. `--streams`는 적힌 이름 그대로를 먼저 찾는다. |
+| `main.rs`: 48 ms 안에 다른 형식의 버스트가 오면 이전 디코더를 끝내지 않아, OpenJOC가 잡아 둔 유닛이 다음 스트림이 끝날 때 나왔다. | 디코더가 바뀌면 `end_bitstream`한다. e2e 시험 `what_openjoc_holds_plays_before_a_codec_that_follows_at_once`. |
+| `decode/truehd.rs`: MAT 프레임이 거부되면 `?`로 바로 돌아가 MAT 상태를 지우지 않았고, 다음 프레임을 이전 유닛 뒤에 이어 붙여 그것도 잃었다. | 거부도 다른 오류처럼 초기화한다. |
+| `pcm.rs` `Gate`: 동기 워드를 본 적 없는 시작에서 50 ms 넘는 PCM과 첫 동기 워드가 한 번에 읽히면 그 PCM을 버렸다. | 그때도 PCM으로 내보낸다. |
+| `send.rs`: 볼륨 770 dB 이상은 게인이 `inf`가 되어 계속 무음이 됐다. 첫 틱에 패킷이 있으면 0 dB에서 `--volume`으로 내려가는 1 ms가 나갔다. `--aes67-buffer-ms 0`이면 큐를 다듬을 때 큐가 비어 1 ms 끊겼다. | `is_level`로 CLI와 제어 소켓 모두 거부한다. 시작 게인을 `--volume`으로 둔다. 버퍼를 패킷 하나 이상으로 둔다(뒤 둘은 시험 없음). |
+| `dsp/camilla.rs`: FIR WAV의 샘플레이트를 보지 않았다. | 48 kHz가 아니면 거부한다. 청크 크기 덧셈도 넘치지 않게 한다. |
+| `calibrate.rs` `start`: `outputs.json`을 프로젝트가 만들어지기 전에 덮어써, 실패하면 프로젝트와 어긋났다. | 저장한 뒤에 쓴다. |
+| `tests/calibrate.rs`: 출력 JSON을 `split('"').nth(7)`로 읽어 키 순서에 기댔다. | `serde_json`으로 읽는다. |
+
+맞지만 고치지 않은 것: `dante.rs`의 65535번 채널, `--aes67-address 255.255.255.255`, 32비트에서 89초 넘는 버퍼 같은 디버그 빌드 오버플로. 지연 측정의 SNR 검사, 마이크 시작 실패를 스윕 전에 알리기 같은 개선 제안.
+
+검증(Mac의 docker(socktainer), `rust:alpine`): 새 시험 9개가 고치기 전에 실패했다. 고친 뒤 단위 95, `tests/e2e.rs` 18, `tests/send.rs` 7 통과, clippy(`-D warnings`) 경고 없음. 릴리스 `--ignored`: 샘플 12, SECS 비교 1, 보정 E2E(`calibrates_a_simulated_room`) 통과. 실기에서 듣지는 않았다.

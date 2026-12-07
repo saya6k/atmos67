@@ -115,6 +115,15 @@ pub fn write(folder: &Path, labels: &[String], base: Option<&Path>, settings: &S
     if !matches!(settings.order, 2 | 4) {
         return Err("crossover slope is 12 or 24 dB/octave".into());
     }
+    if let Some((group, hz)) = settings.crossover.iter().find(|(_, hz)| !(**hz > 0.0 && **hz < 24_000.0)) {
+        return Err(format!("crossover for {group} at {hz} Hz; it must be above 0 and below 24 kHz").into());
+    }
+    if let Some((role, db)) = settings.trims.iter().find(|(_, db)| !db.is_finite()) {
+        return Err(format!("trim for {role} of {db} dB").into());
+    }
+    if let Some((role, ms)) = settings.delays.iter().find(|(_, ms)| !(ms.is_finite() && **ms >= 0.0)) {
+        return Err(format!("delay for {role} of {ms} ms; it must be 0 or more").into());
+    }
     let (manifest, mut lines) = match base {
         Some(base) => copy_base(base, folder)?,
         None => scratch(labels, settings)?,
@@ -139,9 +148,6 @@ pub fn write(folder: &Path, labels: &[String], base: Option<&Path>, settings: &S
             names.push(format!("trim_{role}"));
         }
         if let Some(ms) = settings.delays.get(role).filter(|ms| **ms != 0.0) {
-            if *ms < 0.0 {
-                return Err(format!("negative delay for {role}").into());
-            }
             filters.push(format!("  delay_{role}: {}", delay(*ms)));
             names.push(format!("delay_{role}"));
         }
@@ -194,7 +200,7 @@ pub fn topology(labels: &[String], subs: usize) -> Result<(Vec<String>, Vec<Stri
 fn scratch(labels: &[String], settings: &Settings) -> Result<(serde_json::Value, Vec<String>)> {
     let (inputs, outputs) = topology(labels, settings.subs)?;
     let mains: Vec<usize> = (0..inputs.len()).filter(|&i| inputs[i] != "LFE").collect();
-    let lfe = inputs.iter().position(|r| r == "LFE");
+    let lfes: Vec<usize> = (0..inputs.len()).filter(|&i| inputs[i] == "LFE").collect();
     let subs = settings.subs;
     // Mains that send their low end to the subwoofers, with their crossover.
     let sends: Vec<(usize, f64)> = if subs == 0 {
@@ -232,11 +238,11 @@ fn scratch(labels: &[String], settings: &Settings) -> Result<(serde_json::Value,
         fork.push(vec![(main, 0.0)]);
     }
     let lfe_channel = fork.len();
-    if let (Some(lfe), true) = (lfe, subs > 0) {
+    if !lfes.is_empty() && subs > 0 {
         filters.push(format!("  lfe_gain: {}", gain(LFE_GAIN_DB)));
         filters.push(format!("  lfe_lp: {}", pass("Lowpass", LFE_LOWPASS_HZ, 4)));
         steps.push(format!("  - {}", filter_step(lfe_channel, &["lfe_gain", "lfe_lp"])));
-        fork.push(vec![(lfe, 0.0)]);
+        fork.push(lfes.iter().map(|&lfe| (lfe, 0.0)).collect());
     }
     // Each subwoofer plays the bus at 1/N.
     let share = -20.0 * (subs.max(1) as f64).log10();
@@ -415,5 +421,40 @@ mod tests {
         assert!(write(&dir, &labels(), None, &s).unwrap_err().to_string().contains("wides"));
         let odd = vec!["FL".to_string(), "TC".to_string()];
         assert!(write(&dir, &odd, None, &settings()).unwrap_err().to_string().contains("TC"));
+    }
+
+    #[test]
+    fn refuses_values_that_are_not_levels_times_or_frequencies() {
+        let dir = folder("numbers");
+        for hz in [f64::NAN, f64::INFINITY, 0.0, -80.0, 24_000.0, 30_000.0] {
+            let mut s = settings();
+            s.crossover.insert("front".into(), hz);
+            assert!(write(&dir, &labels(), None, &s).is_err(), "crossover {hz}");
+        }
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let trims = Settings { order: 4, trims: [("C".into(), value)].into(), ..Settings::default() };
+            assert!(write(&dir, &labels(), None, &trims).is_err(), "trim {value}");
+            let delays = Settings { order: 4, delays: [("C".into(), value)].into(), ..Settings::default() };
+            assert!(write(&dir, &labels(), None, &delays).is_err(), "delay {value}");
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn both_lfes_of_a_layout_reach_the_subwoofer() {
+        let dir = folder("two-lfes");
+        let labels: Vec<String> = ["FL", "FR", "LFE1", "LFE2"].iter().map(|s| s.to_string()).collect();
+        write(&dir, &labels, None, &Settings { subs: 1, order: 4, ..Settings::default() }).unwrap();
+        crate::dsp::design::Design::load(&dir, &labels).unwrap();
+        let config = Config::load(&dir.join("configs/design.yml")).unwrap();
+        for lfe in [2, 3] {
+            let mut pipeline = Pipeline::new(&config, 4096).unwrap();
+            let mut channels = vec![vec![0.0; 4096]; 4];
+            channels[lfe][0] = 1.0;
+            pipeline.process(&mut channels);
+            // Outputs L, R, SW1.
+            assert!(channels[2].iter().any(|s| s.abs() > 1e-3), "{}", labels[lfe]);
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 }

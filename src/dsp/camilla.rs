@@ -243,12 +243,16 @@ pub fn wav_samples(bytes: &[u8]) -> Result<Vec<f64>> {
     let mut float_mono = false;
     while rest.len() >= 8 {
         let size = u32::from_le_bytes(rest[4..8].try_into()?) as usize;
-        let body = rest.get(8..8 + size).ok_or("truncated WAV chunk")?;
+        let body = size.checked_add(8).and_then(|end| rest.get(8..end)).ok_or("truncated WAV chunk")?;
         match &rest[..4] {
             b"fmt " if body.len() >= 16 => {
                 let format = u16::from_le_bytes([body[0], body[1]]);
                 let channels = u16::from_le_bytes([body[2], body[3]]);
                 let bits = u16::from_le_bytes([body[14], body[15]]);
+                let rate = u32::from_le_bytes(body[4..8].try_into()?);
+                if f64::from(rate) != RATE {
+                    return Err(format!("coefficients at {rate} Hz; only 48 kHz is supported").into());
+                }
                 float_mono = format == 3 && channels == 1 && bits == 32;
             }
             b"data" => {
@@ -432,6 +436,14 @@ pipeline:
         let dir = std::env::temp_dir().join(format!("atmos67-{name}-{}", std::process::id()));
         fs::create_dir_all(dir.join("coeffs")).unwrap();
         dir
+    }
+
+    #[test]
+    fn refuses_coefficients_at_another_rate() {
+        let mut bytes = wav_bytes(&[1.0, 0.5]);
+        bytes[24..28].copy_from_slice(&44_100u32.to_le_bytes());
+        assert!(wav_samples(&bytes).is_err());
+        assert!(wav_samples(&wav_bytes(&[1.0, 0.5])).is_ok());
     }
 
     #[test]

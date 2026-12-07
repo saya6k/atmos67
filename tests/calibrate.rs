@@ -181,7 +181,8 @@ fn calibrates_a_simulated_room() {
         .unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let line = String::from_utf8_lossy(&output.stdout).into_owned();
-    let ms: f64 = line.split('"').nth(7).and_then(|v| v.parse().ok()).unwrap_or_else(|| panic!("{line}"));
+    let report: serde_json::Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line}"));
+    let ms: f64 = report["detail"].as_str().and_then(|v| v.parse().ok()).unwrap_or_else(|| panic!("{line}"));
     eprintln!("latency {ms} ms");
     assert!((1.5..8.0).contains(&ms), "latency {ms} ms");
     stop.store(true, Ordering::Relaxed);
