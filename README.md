@@ -273,7 +273,7 @@ Vero V 실기 없이 만들었습니다.
 - 실제 AES67 수신기와의 호환, Vero V 이더넷의 PTP 정확도, 하드웨어 타임스탬프 유무(위 "PTP 하드웨어 타임스탬프").
 - 측정 중 송출기 로그의 `measurement sent, at most N ms late`가 수신기의 재생 여유보다 큰지. 시험 VM(socktainer)에서는 104초짜리 측정 하나에서 패킷 약 10만 개 가운데 152개가 5 ms 넘게, 가장 늦은 것은 20~49 ms 늦었습니다(2026-12-07). 크면 그만큼 늦은 측정을 거부해야 합니다.
 - 송출 루프가 측정이나 디코딩 부하 중에 100 ms 넘게 밀리는지. 밀리면 송출기 로그에 `the timeline was N ms off the clock`이 남습니다. 시험 VM에서는 자주 밀렸지만 VM의 네트워크 탓으로 보입니다(아래 "시험").
-- **성능.** Vero V의 Cortex-A55는 아래 "성능"의 M1보다 몇 배 느리고 32비트로 돕니다. M1에서 실시간의 4배 안팎인 E-AC-3 JOC는 실시간을 따라가지 못할 수 있습니다(TrueHD Atmos는 15배). 스피커 수는 부하에 거의 영향이 없습니다(아래 "스피커 수와 부하").
+- **성능.** Vero V의 Cortex-A55는 아래 "성능"의 M1보다 몇 배 느리고 32비트로 돕니다. M1에서 실시간의 6배 안팎인 E-AC-3 JOC는 실시간을 따라가지 못할 수 있습니다(TrueHD Atmos는 15배). 스피커 수는 부하에 거의 영향이 없습니다(아래 "스피커 수와 부하").
 - 애드온은 XML과 Python 문법, Kodi에 의존하지 않는 부분의 단위 시험만 확인했고 Kodi에서 실행해 보지 않았습니다.
 - 패스스루 중에도 Kodi가 볼륨 키에 `Application.OnVolumeChanged` 알림을 보내는지. 보내지 않으면 볼륨 키를 애드온에 연결하는 키맵이 필요합니다.
 - USB 측정 마이크(Vero V 앞면의 USB 포트에 꽂습니다)가 Vero V에서 잡히는지, osmc 사용자가 녹음할 수 있는지.
@@ -311,7 +311,7 @@ Vero V 실기 없이 만들었습니다.
 확인하지 못한 것:
 
 - TrueHD Atmos 시험 샘플의 객체는 모두 스피커 위치에 고정돼 있습니다. 움직이는 객체와 방 안쪽에 놓인 객체는 단위 시험으로만 확인했고, 실제 콘텐츠로는 확인하지 못했습니다.
-- E-AC-3 JOC에서 객체로 실린 채널은 OpenJOC가 맞는 스피커를 가장 크게 내지만 이웃 스피커에도 2~3 dB 낮게 함께 냅니다.
+- E-AC-3 JOC에서 천장 객체로 실린 채널(TFL, TFR, TBL, TBR)은 OpenJOC가 맞는 스피커를 가장 크게 내지만 이웃 스피커에도 1.6 dB 낮게 함께 냅니다(−21.6 dB와 −23.2 dB). 바닥 채널은 이웃 스피커가 110 dB 넘게 낮습니다. OpenJOC 0.21.1의 희소 JOC 수정 전후로 값이 같았습니다(2026-12-07, 7.1.4 호명 파일).
 
 샘플 시험이 쓰는 파일은 `samples/Audio Test Files/`에 이 이름으로 둡니다(git에 넣지 않습니다): `Dolby TrueHD 7.1.mkv`, `DTS-HD MA 5.1.mkv`, `DTS-HD MA 7.1.mkv`, `DTS-HD High Resolution 7.1.dtshd`, `DTS-X 7.1.4.mkv`, `Dolby Digital AC-3 5.1.mp4`, `Dolby Digital Plus E-AC-3 5.1.mp4`, `Dolby Digital Plus E-AC-3 7.1.mp4`, `Atmos test tones 1000Hz V4.mp4`, `Dolby Atmos test by Buzz_Buzz_Buzz_ - 7.1.4 master with 5.1 E-AC-3 bed.mp4`, `Dolby Atmos E-AC-3 5.1.2.mp4`, `Dolby Atmos TrueHD, E-AC-3 7.1.4.mkv`(모두 1.6 GB). 없는 파일의 시험은 건너뜁니다.
 
@@ -330,12 +330,12 @@ Apple M1의 aarch64 Linux VM(Apple `container` machine)에서 릴리스 빌드�
 |---|---|---|
 | DTS-HD MA 7.1 | 1초 이하 | 60배 이상 |
 | TrueHD 7.1 | 3초 | 약 20배 |
-| E-AC-3 JOC 7.1.4 (천장 객체 구간) | 16초 | 약 3.7배 |
+| E-AC-3 JOC 7.1.4 (천장 객체 구간) | 10초 | 약 5.8배 |
 | TrueHD Atmos 7.1.4 | 4초 | 약 15배 |
 
-AC-3와 Atmos가 아닌 E-AC-3도 1초 안팎입니다(1회 측정). TrueHD 두 줄은 `truehd`를 최적화해 빌드한 뒤(2026-11-25) 같은 VM에서 다시 잰 값이고, 최적화 전에는 각각 11~12초, 19초였습니다. 출력은 최적화 전과 바이트 단위로 같습니다.
+AC-3와 Atmos가 아닌 E-AC-3도 1초 안팎입니다(1회 측정). TrueHD 두 줄은 `truehd`를 최적화해 빌드한 뒤(2026-11-25) 같은 VM에서 다시 잰 값이고, 최적화 전에는 각각 11~12초, 19초였습니다. 출력은 최적화 전과 바이트 단위로 같습니다. E-AC-3 JOC 줄은 OpenJOC를 0.21.1(QMF와 IMDCT를 PCM 비트를 바꾸지 않고 빠르게 한 버전)로 올린 뒤 Mac의 docker(socktainer)에서 잰 값입니다(2026-12-07). 같은 환경에서 이전 버전(커밋 `8934257`)은 15.3~16.5초였고, 샘플 시험의 채널 레벨은 두 버전이 같았습니다. 이전 버전에서는 시간의 약 36 %가 OpenJOC의 기준 구현 QMF, 약 11 %가 IMDCT였습니다.
 
-- Vero V 실기에서 잰 값이 아닙니다. Vero V의 Cortex-A55는 M1보다 코어당 몇 배 느리고, 패키지는 32비트(armhf)로 돕니다. 그래서 M1에서 실시간의 4배 안팎인 E-AC-3 JOC는 Vero V에서 실시간을 따라가지 못할 수 있습니다. TrueHD Atmos는 M1에서 15배라 여유가 있을 것으로 봅니다. 보정 DSP는 다른 프로세스라 다른 코어를 씁니다(아래 "보정 DSP").
+- Vero V 실기에서 잰 값이 아닙니다. Vero V의 Cortex-A55는 M1보다 코어당 몇 배 느리고, 패키지는 32비트(armhf)로 돕니다. 그래서 M1에서 실시간의 6배 안팎인 E-AC-3 JOC는 Vero V에서 실시간을 따라가지 못할 수 있습니다. TrueHD Atmos는 M1에서 15배라 여유가 있을 것으로 봅니다. 보정 DSP는 다른 프로세스라 다른 코어를 씁니다(아래 "보정 DSP").
 - LTO와 `codegen-units=1`은 E-AC-3 JOC 처리 시간을 바꾸지 못했습니다.
 
 ### 보정 DSP
@@ -357,7 +357,7 @@ head -c $((60 * 48000 * 12 * 4)) /dev/zero | time atmos67 --layout 7.1.4 --dsp /
 
 ### 스피커 수와 부하
 
-같은 VM에서 60초 분량을 처리한 시간입니다(2026-11-25, `truehd` 최적화 빌드, 한 번씩 잼). 24·32·48채널은 시험용으로 만든 링 배치입니다. VM이라 값이 흔들립니다. 같은 측정을 앞서 했을 때는 E-AC-3 JOC가 2채널 10.7초, 48채널 15.1초였습니다.
+같은 VM에서 60초 분량을 처리한 시간입니다(2026-11-25, `truehd` 최적화 빌드, 한 번씩 잼). 24·32·48채널은 시험용으로 만든 링 배치입니다. VM이라 값이 흔들립니다. 같은 측정을 앞서 했을 때는 E-AC-3 JOC가 2채널 10.7초, 48채널 15.1초였습니다. E-AC-3 JOC 열은 OpenJOC 0.21.1 이전의 값입니다.
 
 | 출력 채널 | TrueHD Atmos 7.1.4 | E-AC-3 JOC 5.1.2 | 수동 보정 DSP |
 |---|---|---|---|
