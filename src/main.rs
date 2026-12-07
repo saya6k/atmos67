@@ -155,6 +155,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let pcm_only = input_format != pcm::Format::S16;
     if !matches!(input_channels, 2 | 8) || pcm_only && input_channels != 2 || input_rate == 0
         || send && send_config.gmid.is_empty()
+        || !send_config.volume_db.is_finite()
     {
         return Err(USAGE.into());
     }

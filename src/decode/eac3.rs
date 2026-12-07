@@ -68,7 +68,11 @@ impl Eac3 {
             core.reset();
         }
         self.rejected += 1;
-        for unit in eac3_access_units(burst) {
+        let units = eac3_access_units(burst);
+        if units.is_empty() {
+            return Err("no E-AC-3 frame in the burst".to_owned());
+        }
+        for unit in units {
             core.decode(unit, layout, panner, out)?;
         }
         Ok(())
@@ -81,5 +85,26 @@ impl Eac3 {
             core.reset();
         }
         self.rejected = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openjoc_api::OpenJocConfig;
+    use openjoc_scene::SpeakerLayout;
+
+    #[test]
+    fn a_burst_without_a_frame_is_an_error() {
+        let speakers = SpeakerLayout::preset("5.1").unwrap();
+        let layout = Layout::from_openjoc(&speakers).unwrap();
+        let panner = Panner::new(&layout);
+        let mut eac3 = Eac3::new(Joc::new(OpenJocConfig::default().with_speaker_layout(speakers)).unwrap());
+        let mut out = Vec::new();
+        // Past the first few bursts OpenJOC is no longer tried: then only the
+        // bed decoder sees them.
+        for _ in 0..=GIVE_UP_AFTER {
+            assert!(eac3.decode(&[0xA5; 64], &layout, &panner, &mut out).is_err());
+        }
     }
 }
