@@ -64,7 +64,8 @@ pub fn arrival(recording: &[f32], signal: &[f32]) -> usize {
     correlation[..recording.len()]
         .iter()
         .enumerate()
-        .fold((0, f64::MIN), |best, (i, c)| if *c > best.1 { (i, *c) } else { best })
+        // By size: a receiver or amplifier may invert the polarity.
+        .fold((0, 0.0), |best, (i, c)| if c.abs() > best.1 { (i, c.abs()) } else { best })
         .0
 }
 
@@ -165,6 +166,16 @@ mod tests {
         let mut recording: Vec<f32> = (0..60_000).map(|i| ((i * 7919 % 101) as f32 - 50.0) / 5000.0).collect();
         for (i, s) in signal.iter().enumerate() {
             recording[12_345 + i] += 0.1 * s;
+        }
+        assert_eq!(arrival(&recording, &signal), 12_345);
+    }
+
+    #[test]
+    fn finds_a_sweep_that_arrives_inverted() {
+        let signal = sweep();
+        let mut recording = vec![0.0f32; 60_000];
+        for (i, s) in signal.iter().enumerate() {
+            recording[12_345 + i] -= 0.1 * s;
         }
         assert_eq!(arrival(&recording, &signal), 12_345);
     }
