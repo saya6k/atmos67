@@ -37,6 +37,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 name = "atmos67"
 version = "0.1.0"
 dependencies = [
+ "dca",
  "ffmpeg-next",
  "mdns-sd",
  "netaudio-core",
@@ -309,6 +310,16 @@ dependencies = [
  "salsa20",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "dca"
+version = "0.9.0"
+source = "git+https://github.com/harletty/harletty-bridge?rev=f3972a7cd19fbfc7ed615a27a9f64ff94e6fffbd#f3972a7cd19fbfc7ed615a27a9f64ff94e6fffbd"
+dependencies = [
+ "log",
+ "rustfft",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

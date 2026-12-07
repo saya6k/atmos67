@@ -12,6 +12,10 @@ ffmpeg-next = { version = "9.1.0", default-features = false, features = ["codec"
 openjoc-api = { version = "=0.21.1", default-features = false }
 openjoc-scene = "=0.21.1"
 truehd = "0.7.3"
+# Native Rust DTS/DTS-HD/DTS:X decoder (LGPL-2.1-or-later, pinned to a tested
+# commit): decodes standard 7.1.4 heights (lossless and lossy carriers) and
+# alternate presentations with dynamic objects.
+dca = { git = "https://github.com/harletty/harletty-bridge", rev = "f3972a7cd19fbfc7ed615a27a9f64ff94e6fffbd" }
 realfft = "3.5"
 serde_json = "1"
 # SECS 2R measures and designs the room correction. AGPL-3.0-only; atmos67

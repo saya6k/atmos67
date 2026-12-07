@@ -23,6 +23,7 @@ mod upmix;
 use std::error::Error;
 use std::io::{self, Read, Write};
 
+use decode::dts::Dts;
 use decode::eac3::Eac3;
 use decode::ffmpeg::{Ffmpeg, Id};
 use decode::joc::Joc;
@@ -222,7 +223,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let info = joc.output_info();
     let mut eac3 = Eac3::new(joc);
     let mut ac3 = None;
-    let mut dts = None;
+    let mut dts = Dts::default();
     let mut dts_x_reported = false;
     let mut truehd = TrueHd::default();
     eprintln!(
@@ -332,13 +333,11 @@ fn run() -> Result<(), Box<dyn Error>> {
                     }
                     DATA_TYPE_MAT => truehd.decode(payload, &layout, &panner, &mut decoded),
                     DATA_TYPE_DTS_HD => match dts_hd_frame(payload) {
-                        Some(frame) => {
-                            Ffmpeg::get_or_open(&mut dts, Id::DTS)?.decode(frame, &layout, &panner, &mut decoded)
-                        }
+                        Some(frame) => dts.decode_hd(frame, &layout, &panner, &mut decoded),
                         None => Err("malformed DTS-HD burst".to_owned()),
                     },
                     _ if DATA_TYPE_DTS.contains(&data_type) => {
-                        Ffmpeg::get_or_open(&mut dts, Id::DTS)?.decode(payload, &layout, &panner, &mut decoded)
+                        dts.decode_core(payload, &layout, &panner, &mut decoded)
                     }
                     _ => {
                         // Null/pause bursts (0, 3) are normal filler; report anything else once.
@@ -351,7 +350,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                         continue;
                     }
                 };
-                if !dts_x_reported && dts.as_ref().is_some_and(Ffmpeg::is_dts_x_without_heights) {
+                if !dts_x_reported && dts.is_dts_x_without_heights() {
                     eprintln!("atmos67: DTS:X objects are not rendered; playing the channel bed");
                     dts_x_reported = true;
                 }
@@ -416,14 +415,15 @@ fn run() -> Result<(), Box<dyn Error>> {
 fn end_bitstream(
     eac3: &mut Eac3,
     ac3: &mut Option<Ffmpeg>,
-    dts: &mut Option<Ffmpeg>,
+    dts: &mut Dts,
     truehd: &mut TrueHd,
     decoded: &mut Vec<f32>,
 ) {
     eac3.flush(decoded);
-    for decoder in [ac3, dts].into_iter().flatten() {
-        decoder.reset();
+    if let Some(ac3) = ac3 {
+        ac3.reset();
     }
+    dts.reset();
     truehd.reset();
 }
 
