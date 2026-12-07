@@ -212,7 +212,7 @@ pub fn eac3_access_units(burst: &[u8]) -> Vec<&[u8]> {
     let mut position = 0;
     while position + 6 <= burst.len() && burst[position..position + 2] == [0x0B, 0x77] {
         let header = &burst[position..];
-        if header[5] >> 3 <= 10 {
+        if position == 0 && header[5] >> 3 <= 10 {
             // Plain AC-3 has no length field here; it is a frame on its own.
             return vec![burst];
         }
@@ -266,6 +266,15 @@ mod tests {
         assert_eq!(units.iter().map(|u| u.len()).collect::<Vec<_>>(), [24, 10]);
         assert_eq!(units[0], &burst[..24]);
         assert_eq!(units[1], &burst[42..]);
+    }
+
+    #[test]
+    fn a_later_frame_with_low_bsid_does_not_discard_earlier_units() {
+        let mut second = frame(0, 1, 5);
+        second[5] = 8 << 3; // bsid 8 in a trailing frame
+        let burst = [frame(0, 0, 8), second].concat();
+        let units = eac3_access_units(&burst);
+        assert_eq!(units, [&burst[..16]]);
     }
 
     #[test]

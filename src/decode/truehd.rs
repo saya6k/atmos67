@@ -54,9 +54,13 @@ impl TrueHd {
             self.drain(layout, panner, out)
         });
         if result.is_err() {
-            // The objects and their scheduled movement, and the bed's routing,
-            // stay: a damaged unit does not change what the stream carries.
-            let (bed, objects) = (self.bed.take(), self.objects.take());
+            // The objects' current gains and the bed's routing stay across a
+            // damaged unit, but pending moves are dropped because skipped
+            // frames advance real time without advancing `ObjectMix::clock`.
+            let (bed, mut objects) = (self.bed.take(), self.objects.take());
+            if let Some(objects) = &mut objects {
+                objects.clear_updates();
+            }
             self.reset();
             (self.bed, self.objects) = (bed, objects);
         }
@@ -90,7 +94,9 @@ impl TrueHd {
             if decoded.sampling_frequency != 48_000 {
                 return Err(format!("{} Hz audio is not supported", decoded.sampling_frequency));
             }
-            if decoded.substream_info_changed {
+            if decoded.substream_info_changed
+                || self.objects.as_ref().is_some_and(|o| o.object_count() != decoded.channel_count)
+            {
                 self.objects = None;
             }
             for payload in &decoded.oamd {
@@ -144,7 +150,7 @@ fn schedule(mix: &mut ObjectMix, payload: &ObjectAudioMetadataPayload, layout: &
         .bed_assignment
         .iter()
         .flat_map(|bed| bed.to_index_vec())
-        .map(|index| BED_CHANNELS[index])
+        .filter_map(|index| BED_CHANNELS.get(index).copied())
         .collect();
     let positions = payload.get_damf_pos();
     let update = &element.md_update_info;
@@ -161,8 +167,10 @@ fn schedule(mix: &mut ObjectMix, payload: &ObjectAudioMetadataPayload, layout: &
             } else if object < beds.len() + program.num_isf_objects {
                 // Intermediate spatial format channels are not rendered.
                 vec![0.0; layout.speakers.len()]
+            } else if let Some(&position) = positions.get(object).and_then(|p| p.get(index)) {
+                panner.room_gains(position)
             } else {
-                panner.room_gains(positions[object][index])
+                vec![0.0; layout.speakers.len()]
             };
             for value in &mut target {
                 *value *= gain;

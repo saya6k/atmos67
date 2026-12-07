@@ -118,6 +118,23 @@ fn refuses_a_volume_that_is_not_a_level() {
 }
 
 #[test]
+fn refuses_conflicting_mode_flags() {
+    for args in [
+        &["--layout", "5.1", "--aes67-sources", "--aes67-send", "--ptp-gmid", "00-11-22-FF-FE-33-44-55"][..],
+        &["--layout", "5.1", "--dsp", "/nonexistent"][..],
+        &["--layout", "5.1", "--base", "/nonexistent"][..],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_atmos67"))
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{args:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("usage"), "{args:?}");
+    }
+}
+
+#[test]
 fn writes_a_bass_managed_design_for_the_layout() {
     let folder = std::env::temp_dir().join(format!("atmos67-e2e-design-{}", std::process::id()));
     let output = Command::new(env!("CARGO_BIN_EXE_atmos67"))

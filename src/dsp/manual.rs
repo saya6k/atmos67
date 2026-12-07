@@ -21,6 +21,8 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const HEADROOM_DB: f64 = -10.0;
 const LFE_GAIN_DB: f64 = 10.0;
 const LFE_LOWPASS_HZ: f64 = 120.0;
+/// Ten seconds (over 3 km of air) leaves ample margin while preventing OOM.
+const MAX_DELAY_MS: f64 = 10_000.0;
 pub const GROUPS: [&str; 5] = ["front", "center", "surround", "back", "top"];
 
 #[derive(Default)]
@@ -118,11 +120,18 @@ pub fn write(folder: &Path, labels: &[String], base: Option<&Path>, settings: &S
     if let Some((group, hz)) = settings.crossover.iter().find(|(_, hz)| !(**hz > 0.0 && **hz < 24_000.0)) {
         return Err(format!("crossover for {group} at {hz} Hz; it must be above 0 and below 24 kHz").into());
     }
-    if let Some((role, db)) = settings.trims.iter().find(|(_, db)| !db.is_finite()) {
+    if let Some((role, db)) = settings.trims.iter().find(|(_, db)| !crate::send::is_level(**db)) {
         return Err(format!("trim for {role} of {db} dB").into());
     }
-    if let Some((role, ms)) = settings.delays.iter().find(|(_, ms)| !(ms.is_finite() && **ms >= 0.0)) {
-        return Err(format!("delay for {role} of {ms} ms; it must be 0 or more").into());
+    if let Some((role, ms)) =
+        settings.delays.iter().find(|(_, ms)| !(0.0..=MAX_DELAY_MS).contains(*ms))
+    {
+        return Err(format!("delay for {role} of {ms} ms; it must be between 0 and {MAX_DELAY_MS} ms").into());
+    }
+    if let Some(base) = base
+        && same_path(base, folder)
+    {
+        return Err("base design and output folder must differ".into());
     }
     let (manifest, mut lines) = match base {
         Some(base) => copy_base(base, folder)?,
@@ -160,10 +169,25 @@ pub fn write(folder: &Path, labels: &[String], base: Option<&Path>, settings: &S
     lines.splice(at..at, filters);
     lines.extend(steps);
 
-    fs::create_dir_all(folder.join("configs"))?;
-    fs::write(folder.join("configs/design.yml"), lines.join("\n") + "\n")?;
+    let configs = folder.join("configs");
+    fs::create_dir_all(&configs)?;
+    // Remove stale configs so `Design::load` sees only the written one.
+    for entry in fs::read_dir(&configs)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "yml") {
+            fs::remove_file(path)?;
+        }
+    }
+    fs::write(configs.join("design.yml"), lines.join("\n") + "\n")?;
     fs::write(folder.join("secs-design.json"), serde_json::to_string_pretty(&manifest)?)?;
     Ok(())
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
 }
 
 /// Copies a SECS export's manifest and coefficient files into `folder` and
@@ -431,13 +455,33 @@ mod tests {
             s.crossover.insert("front".into(), hz);
             assert!(write(&dir, &labels(), None, &s).is_err(), "crossover {hz}");
         }
-        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 800.0] {
             let trims = Settings { order: 4, trims: [("C".into(), value)].into(), ..Settings::default() };
             assert!(write(&dir, &labels(), None, &trims).is_err(), "trim {value}");
+        }
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0, MAX_DELAY_MS + 1.0] {
             let delays = Settings { order: 4, delays: [("C".into(), value)].into(), ..Settings::default() };
             assert!(write(&dir, &labels(), None, &delays).is_err(), "delay {value}");
         }
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn overwriting_a_folder_with_another_config_still_loads() {
+        let dir = folder("overwrite");
+        fs::create_dir_all(dir.join("configs")).unwrap();
+        fs::write(dir.join("configs/old_secs.yml"), "not valid").unwrap();
+        write(&dir, &labels(), None, &settings()).unwrap();
+        crate::dsp::design::Design::load(&dir, &labels()).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_writing_onto_the_base_design_folder() {
+        let dir = folder("same-base");
+        write(&dir, &labels(), None, &settings()).unwrap();
+        assert!(write(&dir, &labels(), Some(&dir), &settings()).is_err());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

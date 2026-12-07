@@ -68,7 +68,7 @@ pub struct Gate {
 impl Gate {
     pub fn new(channels: usize, rate: u32) -> Self {
         let frame = channels * 2;
-        let quiet = (u64::from(rate) * QUIET_MS / 1000) as usize * frame;
+        let quiet = (u64::from(rate) * QUIET_MS).div_ceil(1000) as usize * frame;
         Self { frame, quiet, pending: Vec::new(), position: 0, synced: false, pcm: false }
     }
 
@@ -142,14 +142,16 @@ pub struct Stereo {
 
 impl Stereo {
     pub fn new(format: Format, rate: u32) -> Result<Self, String> {
-        let resampler = if rate == RATE {
-            None
-        } else {
-            let float = Sample::F32(Type::Packed);
-            let layout = ChannelLayout::STEREO;
-            Some(resampling::Context::get(float, layout, rate, float, layout, RATE).map_err(|e| e.to_string())?)
-        };
+        let resampler = make_resampler(rate)?;
         Ok(Self { format, rate, resampler, carry: Vec::new(), samples: Vec::new() })
+    }
+
+    /// Discards buffered filter tail and partial frame bytes when switching
+    /// away from PCM, so the previous PCM does not leak into the next.
+    pub fn reset(&mut self) -> Result<(), String> {
+        self.carry.clear();
+        self.resampler = make_resampler(self.rate)?;
+        Ok(())
     }
 
     /// Appends the frames of `bytes` to `out`.
@@ -182,12 +184,24 @@ impl Stereo {
         input.set_rate(self.rate);
         input.plane_mut::<f32>(0)[..frames * 2].copy_from_slice(&self.samples);
         // Room for every frame the input makes, and what the filter held back.
-        let room = frames * RATE as usize / self.rate as usize + 64;
+        let expected = (frames as u64 * u64::from(RATE)).div_ceil(u64::from(self.rate)) as usize;
+        let delay = resampler.delay().map_or(0, |d| d.output.max(0) as usize);
+        let margin = 64 * RATE.div_ceil(self.rate) as usize;
+        let room = expected + delay + margin;
         let mut output = frame::Audio::new(float, room, ChannelLayout::STEREO);
         resampler.run(&input, &mut output).map_err(|e| e.to_string())?;
         out.extend_from_slice(&output.plane::<f32>(0)[..output.samples() * 2]);
         Ok(())
     }
+}
+
+fn make_resampler(rate: u32) -> Result<Option<resampling::Context>, String> {
+    if rate == RATE {
+        return Ok(None);
+    }
+    let float = Sample::F32(Type::Packed);
+    let layout = ChannelLayout::STEREO;
+    Ok(Some(resampling::Context::get(float, layout, rate, float, layout, RATE).map_err(|e| e.to_string())?))
 }
 
 #[cfg(test)]
@@ -330,5 +344,42 @@ mod tests {
         assert!((799..=801).contains(&crossings), "{crossings}");
         let peak = middle.iter().fold(0f32, |m, s| m.max(s.abs()));
         assert!((peak - 0.5).abs() < 0.01, "{peak}");
+    }
+
+    #[test]
+    fn resamples_low_sample_rate_without_losing_samples() {
+        let mut stereo = Stereo::new(Format::F32, 8_000).unwrap();
+        let tone = |i: usize| (2.0 * std::f64::consts::PI * 500.0 * i as f64 / 8_000.0).sin() as f32 * 0.5;
+        let bytes: Vec<u8> = (0..8_000).flat_map(|i| [tone(i), tone(i)]).flat_map(f32::to_le_bytes).collect();
+        let mut out = Vec::new();
+        for chunk in bytes.chunks(1024) {
+            stereo.push(chunk, &mut out).unwrap();
+        }
+        let left: Vec<f32> = out.iter().step_by(2).copied().collect();
+        assert!((47_600..=48_000).contains(&left.len()), "{}", left.len());
+        let middle = &left[4_800..43_200];
+        let crossings = middle.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+        assert!((399..=401).contains(&crossings), "{crossings}");
+    }
+
+    #[test]
+    fn reset_clears_buffered_tail_and_partial_frame() {
+        let mut stereo = Stereo::new(Format::F32, 44_100).unwrap();
+        let loud: Vec<u8> = [0.5f32; 2 * 1024].iter().flat_map(|s| s.to_le_bytes()).collect();
+        let mut out = Vec::new();
+        stereo.push(&loud[..loud.len() - 3], &mut out).unwrap();
+        stereo.reset().unwrap();
+        out.clear();
+        let silence = vec![0u8; 2 * 256 * 4];
+        stereo.push(&silence, &mut out).unwrap();
+        assert!(out.iter().all(|s| *s == 0.0), "stale tail leaked after reset");
+    }
+
+    #[test]
+    fn gate_quiet_window_stays_nonzero_at_low_rates() {
+        let mut gate = Gate::new(2, 10);
+        let mut out = Vec::new();
+        gate.feed(&[1, 2], &mut out);
+        assert!(out.is_empty());
     }
 }

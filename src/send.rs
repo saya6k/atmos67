@@ -132,6 +132,8 @@ struct Status {
 /// A measurement signal waiting to be sent in place of the program.
 #[derive(Default)]
 struct Measurement {
+    /// A `play` command is reading frames or playing out.
+    busy: bool,
     packets: VecDeque<Vec<f32>>,
     /// PTP time, in samples, the first packet was sent at.
     started: Option<u64>,
@@ -191,6 +193,9 @@ fn plan(names: &[String], first: Ipv4Addr, file: Option<&Path>) -> Result<Vec<Pl
 /// `names` names the channels sent: the design's outputs, or the rendered ones.
 pub fn run(channels_in: usize, names: &[String], config: &Config, design: Option<Design>) -> Result<(), Box<dyn Error>> {
     let channels = design.as_ref().map_or(channels_in, |d| d.outputs.len());
+    if channels == 0 {
+        return Err("no channels to send".into());
+    }
     let gain = Arc::new(AtomicU32::new(Volume { db: config.volume_db, muted: false }.gain().to_bits()));
     let measurement = Arc::new(Mutex::new(Measurement::default()));
     let latency_ms = config.buffer_ms as f64 + design.as_ref().map_or(0.0, |d| d.latency_ms);
@@ -235,6 +240,9 @@ pub fn run(channels_in: usize, names: &[String], config: &Config, design: Option
             send_failed: false,
         });
     }
+    if streams.is_empty() {
+        return Err("no streams to send".into());
+    }
 
     let status = Arc::new(Status {
         info: serde_json::json!({
@@ -266,9 +274,10 @@ pub fn run(channels_in: usize, names: &[String], config: &Config, design: Option
     // The SAP message hash changes exactly when the description does.
     let announcements: Vec<(u16, String)> = streams
         .iter()
-        .map(|stream| (fnv(stream.sdp.bytes()) as u16, stream.sdp.clone()))
+        .map(|stream| (sap_hash(&stream.sdp), stream.sdp.clone()))
         .collect();
-    {
+    let (stop_sap_tx, stop_sap_rx) = mpsc::channel::<()>();
+    let sap_thread = {
         let announcer = announcer.try_clone()?;
         let announcements = announcements.clone();
         thread::spawn(move || {
@@ -277,10 +286,12 @@ pub fn run(channels_in: usize, names: &[String], config: &Config, design: Option
                     // Announcements are best effort; RTP reports a dead network.
                     let _ = announcer.send_to(&sap(false, *hash, source, sdp), SAP_ADDRESS);
                 }
-                thread::sleep(SAP_INTERVAL);
+                if !matches!(stop_sap_rx.recv_timeout(SAP_INTERVAL), Err(mpsc::RecvTimeoutError::Timeout)) {
+                    break;
+                }
             }
-        });
-    }
+        })
+    };
 
     // In packets, at least one.
     let buffer = (config.buffer_ms * RATE as usize / 1000 / PACKET_FRAMES).max(1);
@@ -297,6 +308,7 @@ pub fn run(channels_in: usize, names: &[String], config: &Config, design: Option
     let silence = vec![0f32; PACKET_FRAMES * channels];
     let mut current = f32::from_bits(gain.load(Ordering::Relaxed));
     let mut scaled = Vec::new();
+    let mut rtp_buf = Vec::new();
     let mut playing = false;
     // The least the queue held while playing in the current window.
     let (mut lowest, mut window) = (usize::MAX, 0u32);
@@ -357,6 +369,7 @@ pub fn run(channels_in: usize, names: &[String], config: &Config, design: Option
             }
             let last = packet.is_some() && measurement.packets.is_empty();
             let finished = if last {
+                measurement.busy = false;
                 let started = measurement.started.take();
                 let result = match (std::mem::take(&mut measurement.broken), started) {
                     (true, _) | (_, None) => Err("the sender fell behind the clock while playing; play again".to_string()),
@@ -385,16 +398,17 @@ pub fn run(channels_in: usize, names: &[String], config: &Config, design: Option
         };
         current = target;
         for stream in &mut streams {
-            let data = rtp_packet(
+            write_rtp_packet(
                 stream.sequence,
                 next as u32,
                 stream.ssrc,
                 samples,
                 channels,
                 &stream.channels,
+                &mut rtp_buf,
             );
             stream.sequence = stream.sequence.wrapping_add(1);
-            let sent = stream.socket.send_to(&data, stream.destination);
+            let sent = stream.socket.send_to(&rtp_buf, stream.destination);
             if sent.is_err() {
                 status.send_errors.fetch_add(1, Ordering::Relaxed);
             }
@@ -411,6 +425,8 @@ pub fn run(channels_in: usize, names: &[String], config: &Config, design: Option
         }
         next += PACKET_FRAMES as u64;
     }
+    drop(stop_sap_tx);
+    let _ = sap_thread.join();
     for (hash, sdp) in &announcements {
         let _ = announcer.send_to(&sap(true, *hash, source, sdp), SAP_ADDRESS);
     }
@@ -511,6 +527,23 @@ fn play(
     if frames > MAX_PLAY_FRAMES {
         return Err(format!("{frames} frames given; at most {MAX_PLAY_FRAMES}"));
     }
+    // Claim the measurement slot before reading potentially hundreds of MB.
+    struct Busy<'a>(&'a Mutex<Measurement>, bool);
+    impl Drop for Busy<'_> {
+        fn drop(&mut self) {
+            if self.1 {
+                self.0.lock().expect("sender does not panic").busy = false;
+            }
+        }
+    }
+    let mut busy = {
+        let mut state = measurement.lock().expect("sender does not panic");
+        if state.busy || !state.packets.is_empty() {
+            return Err("already playing".into());
+        }
+        state.busy = true;
+        Busy(measurement, true)
+    };
     // Read a packet at a time, so a signal of minutes is held once.
     let mut packets = VecDeque::with_capacity(frames.div_ceil(PACKET_FRAMES));
     let mut bytes = vec![0u8; PACKET_FRAMES * channels * 4];
@@ -522,19 +555,18 @@ fn play(
         packet.resize(PACKET_FRAMES * channels, 0.0);
         packets.push_back(packet);
     }
+    if packets.is_empty() {
+        return Ok(String::new());
+    }
     let (done, finished) = mpsc::channel();
     {
-        let mut measurement = measurement.lock().expect("sender does not panic");
-        if !measurement.packets.is_empty() {
-            return Err("already playing".into());
-        }
-        measurement.packets = packets;
-        if measurement.packets.is_empty() {
-            return Ok(String::new());
-        }
-        measurement.started = None;
-        measurement.done = Some(done);
-        measurement.broken = false;
+        let mut state = measurement.lock().expect("sender does not panic");
+        state.packets = packets;
+        state.started = None;
+        state.done = Some(done);
+        state.broken = false;
+        // Hand off release of `busy` to the send loop.
+        busy.1 = false;
     }
     finished.recv().map_err(|_| "the sender stopped".to_string())?.map(|started| started.to_string())
 }
@@ -635,16 +667,19 @@ fn ptp_samples(time: SystemTime) -> u64 {
     (tai.as_nanos() * u128::from(RATE) / 1_000_000_000) as u64
 }
 
-/// An RTP packet carrying `stream` of the `channels` interleaved in `samples`.
-fn rtp_packet(
+/// Writes an RTP packet carrying `stream` of the `channels` interleaved in
+/// `samples` into `packet`.
+fn write_rtp_packet(
     sequence: u16,
     timestamp: u32,
     ssrc: u32,
     samples: &[f32],
     channels: usize,
     stream: &[usize],
-) -> Vec<u8> {
-    let mut packet = Vec::with_capacity(12 + PACKET_FRAMES * stream.len() * 3);
+    packet: &mut Vec<u8>,
+) {
+    packet.clear();
+    packet.reserve(12 + PACKET_FRAMES * stream.len() * 3);
     packet.extend([0x80, PAYLOAD_TYPE]);
     packet.extend(sequence.to_be_bytes());
     packet.extend(timestamp.to_be_bytes());
@@ -655,7 +690,11 @@ fn rtp_packet(
             packet.extend(&value.to_be_bytes()[1..]);
         }
     }
-    packet
+}
+
+/// Non-zero SAP message identifier hash (RFC 2974 treats 0 as unset).
+fn sap_hash(sdp: &str) -> u16 {
+    (fnv(sdp.bytes()) as u16).max(1)
 }
 
 /// FNV-1a of `bytes`, in 62 bits, as some SDP parsers read numbers signed.
@@ -717,7 +756,8 @@ mod tests {
     fn rtp_packet_carries_one_streams_channels_as_l24() {
         // Two frames of three channels; the stream is channels 1 and 2.
         let samples = [0.0, 1.0, -1.0, 0.0, 0.5, 2.0];
-        let packet = rtp_packet(0x0102, 0x0304_0506, 0x0708_090A, &samples, 3, &[1, 2]);
+        let mut packet = Vec::new();
+        write_rtp_packet(0x0102, 0x0304_0506, 0x0708_090A, &samples, 3, &[1, 2], &mut packet);
         assert_eq!(packet[..12], [0x80, 98, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         assert_eq!(
             packet[12..],
@@ -848,5 +888,28 @@ mod tests {
         let planned = plan(&names, Ipv4Addr::new(239, 69, 67, 1), Some(&file)).unwrap();
         assert_eq!(planned[0].2, [3, 2]);
         std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn concurrent_play_is_refused_before_reading_frames() {
+        let measurement = Mutex::new(Measurement { busy: true, ..Measurement::default() });
+        // An empty reader would fail with EOF if `play` tried to read frames first.
+        let mut empty: &[u8] = &[];
+        let err = play(&mut empty, "2", "1000", 2, &measurement).unwrap_err();
+        assert_eq!(err, "already playing");
+    }
+
+    #[test]
+    fn failed_play_read_releases_the_measurement_slot() {
+        let measurement = Mutex::new(Measurement::default());
+        let mut short: &[u8] = &[0u8; 4];
+        assert!(play(&mut short, "2", "100", 2, &measurement).is_err());
+        assert!(!measurement.lock().unwrap().busy);
+    }
+
+    #[test]
+    fn sap_hash_is_never_zero() {
+        assert_ne!(sap_hash(""), 0);
+        assert_ne!(sap_hash("v=0\r\n"), 0);
     }
 }

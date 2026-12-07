@@ -229,6 +229,7 @@ fn corrects_with_a_secs_design() {
         .collect();
     check(&received, &[8, 4], &expected, 1);
     std::fs::remove_dir_all(folder).unwrap();
+    let _ = std::fs::remove_file(socket);
 }
 
 #[test]
@@ -267,6 +268,7 @@ fn takes_volume_commands_on_its_socket() {
     let received = receive(ports, child, &[8, 4], &input);
     let expected: Vec<f32> = input.iter().map(|s| s * 0.25).collect();
     check(&received, &[8, 4], &expected, 1);
+    let _ = std::fs::remove_file(socket);
 }
 
 #[test]
@@ -384,6 +386,7 @@ fn plays_measurement_frames_from_its_socket_in_place_of_the_program() {
         .collect();
     assert_eq!(first_stream, want);
     assert_eq!(first_timestamp, Some(started as u32));
+    let _ = std::fs::remove_file(socket);
 }
 
 #[test]
@@ -413,4 +416,18 @@ fn sends_the_streams_a_plan_names() {
     assert!(received.sdps.iter().any(|sdp| sdp.contains("\r\ns=front\r\n") && sdp.contains("L24/48000/4")));
     assert!(received.sdps.iter().any(|sdp| sdp.contains("\r\ns=tops\r\n") && sdp.contains("c=IN IP4 239.69.67.252/15")));
     std::fs::remove_file(plan).unwrap();
+}
+
+#[test]
+fn refuses_an_empty_stream_plan() {
+    let plan = std::env::temp_dir().join(format!("atmos67-empty-streams-{}.json", std::process::id()));
+    std::fs::write(&plan, r#"[{"name": "missing", "address": "239.69.67.251", "channels": ["SW1"]}]"#).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_atmos67"))
+        .args(["--layout", "5.1", "--aes67-send", "--ptp-gmid", GMID, "--streams", plan.to_str().unwrap()])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    std::fs::remove_file(plan).unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no streams to send"));
 }
