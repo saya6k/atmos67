@@ -153,9 +153,11 @@ fn dts_x_decodes_heights_via_dca() {
         let (samples, log) = atmos67(&[&["--layout", "7.1.4"], &EIGHT_CHANNELS[..]].concat(), spdif);
         let frames = samples.len() / 12;
         assert!(frames.abs_diff(captured) <= 2 * 1536 + 1024, "output length {frames} vs {captured}\n{log}");
+        assert!(samples.iter().all(|s| s.is_finite()), "non-finite samples\n{log}");
         let rms = rms_per_channel(&samples, 12);
         eprintln!("DTS-X 7.1.4.mkv RMS (dB): {:?}", rms.iter().map(|r| format!("{:.1}", db(*r))).collect::<Vec<_>>());
-        assert!(rms[8..12].iter().all(|r| *r > 1e-4), "height channels silent: {rms:?}\n{log}");
+        assert!(rms[..8].iter().all(|r| *r > 1e-4 && *r < 1.0), "bed channels out of range: {rms:?}\n{log}");
+        assert!(rms[8..12].iter().all(|r| *r > 1e-4 && *r < 1.0), "height channels out of range: {rms:?}\n{log}");
         assert_eq!(log.matches("DTS:X objects are not rendered").count(), 0, "{log}");
     }
 }

@@ -319,9 +319,15 @@ fn run() -> Result<(), Box<dyn Error>> {
         if let Some(capture) = &mut capture {
             capture.feed(&chunk[..n]);
             while let Some((data_type, payload)) = capture.next_burst() {
-                // DTS and DTS-HD share a decoder.
-                let decoder = if DATA_TYPE_DTS.contains(&data_type) { DATA_TYPE_DTS_HD } else { data_type };
-                let supported = matches!(decoder, DATA_TYPE_EAC3 | DATA_TYPE_AC3 | DATA_TYPE_MAT | DATA_TYPE_DTS_HD);
+                // Normalize the three DTS core burst lengths (types I/II/III)
+                // together, but keep plain DTS core distinct from DTS-HD so
+                // switching between them resets the DTS decoder cleanly.
+                let dts_core = *DATA_TYPE_DTS.start();
+                let decoder = if DATA_TYPE_DTS.contains(&data_type) { dts_core } else { data_type };
+                let supported = matches!(
+                    decoder,
+                    DATA_TYPE_EAC3 | DATA_TYPE_AC3 | DATA_TYPE_MAT | DATA_TYPE_DTS_HD
+                ) || decoder == dts_core;
                 // Another format right after: what the last decoder holds plays first.
                 if supported && last_decoder.replace(decoder).is_some_and(|last| last != decoder) {
                     end_bitstream(&mut eac3, &mut ac3, &mut dts, &mut truehd, &mut decoded);

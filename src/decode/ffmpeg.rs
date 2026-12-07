@@ -118,12 +118,10 @@ impl Ffmpeg {
         Ok(())
     }
 
-    /// Whether the DTS stream last decoded is DTS:X and came out without its
-    /// heights. libavcodec reports DTS:X as profiles this binding has no name
-    /// for; every other DTS profile has one. A libavcodec with upstream's
-    /// height decoder (FFmpeg 1191609d38, patched into the package) decodes
-    /// the standard presentation's four heights; the alternate presentations,
-    /// which carry objects, still come out as the 7.1 bed.
+    /// Whether the DTS stream last decoded through libavcodec is DTS:X and
+    /// came out without its heights. libavcodec reports DTS:X as profiles this
+    /// binding has no name for; every other DTS profile has one. Used only
+    /// when a DTS:X stream falls back to libavcodec instead of `dca`.
     pub fn is_dts_x_without_heights(&self) -> bool {
         self.id == Id::DTS
             && self.decoded
