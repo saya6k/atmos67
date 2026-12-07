@@ -254,6 +254,34 @@ fn the_pcm_channel_marks_the_pcm_frames_alone() {
     assert!(frames[frames.len() - 6_000..].iter().all(|f| f[6] == 1.0));
 }
 
+#[test]
+fn upmixed_pcm_fills_the_centre_and_keeps_the_timing() {
+    // 1 kHz in the middle, then the AC-3 tones, then the 1 kHz again.
+    let middle: Vec<f32> = stereo_tones(0.4, 48_000.0).as_chunks::<2>().0.iter().flat_map(|[l, _]| [*l, *l]).collect();
+    let pcm = s16(&middle);
+    let ac3 = include_bytes!("fixtures/tones-ac3-5.1.spdif");
+    let input = [&pcm[..], ac3, &pcm[..]].concat();
+    let args = ["--layout", "5.1", "--input-rate", "48000"];
+    let plain = run(&args, &input);
+    let upmixed = run(&[&args[..], &["--upmix"]].concat(), &input);
+    // What the upmix holds plays out before the bitstream, so the AC-3 tones
+    // start where they do without it.
+    assert_eq!(upmixed.len(), plain.len());
+    for (channel, hz) in TONES.iter().enumerate().filter(|(c, _)| *c != 3) {
+        let amplitude = tone_in(&upmixed, 6, channel, *hz, 19_200 + 4_800, 9_600);
+        assert!((amplitude - 0.25).abs() < 0.02, "channel {channel}: {hz} Hz at {amplitude}");
+    }
+    // Without the upmix the middle is a phantom between FL and FR; with it,
+    // the centre speaker carries it too, and the surrounds do not.
+    assert!(tone_in(&plain, 6, 2, 1000.0, 4_800, 9_600) < 0.0025);
+    let centre = tone_in(&upmixed, 6, 2, 1000.0, 4_800, 9_600);
+    assert!(centre > 0.1, "centre at {centre}");
+    for channel in [4, 5] {
+        let amplitude = tone_in(&upmixed, 6, channel, 1000.0, 4_800, 9_600);
+        assert!(amplitude < 0.0025, "channel {channel} at {amplitude}");
+    }
+}
+
 /// Amplitude of the `hz` component of one channel between `start` and
 /// `start + len` frames, which must span whole cycles.
 fn tone_in(samples: &[f32], channels: usize, channel: usize, hz: f64, start: usize, len: usize) -> f64 {

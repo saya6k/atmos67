@@ -25,7 +25,7 @@
 
 1. 출력은 항상 48 kHz다. 48 kHz가 아닌 비트스트림 콘텐츠(96/192 kHz TrueHD, 44.1 kHz DTS)는 "미지원"으로 알리고 무음을 낸다. 스테레오 PCM은 FFmpeg의 libswresample로 48 kHz로 바꾼다(2026-11-19).
 2. 캡처 형식은 실행 중 바뀌지 않는다. 사용자가 `arecord`로 고정하고 `atmos67`에 `--input-channels`(2 또는 8), `--input-rate`(기본 192000), `--input-format`(`S16_LE` 기본, `S32_LE`, `FLOAT_LE`)으로 알려 준다. 16비트가 아닌 형식은 스테레오 PCM만 담는다. 8채널 캡처에서는 8채널 전체에 실린 버스트(HBR: TrueHD, DTS-HD)와 앞 2채널에만 실린 버스트(AC-3, E-AC-3, DTS)를 모두 찾는다.
-3. 스테레오 캡처의 PCM(Kodi가 직접 재생하는 음악과 메뉴 효과음)은 FL, FR 베드로 렌더해 보정을 함께 받는다(2026-11-19, `src/pcm.rs`). 비트스트림을 PCM으로 오인해 스피커로 내보내는 사고를 막기 위해, 16비트 캡처는 IEC 61937 동기 워드가 50 ms 넘게 없어야 PCM으로 보고, 비트스트림이 끝난 직후의 50 ms(마지막 버스트의 나머지가 들어 있다)는 내보내지 않는다. 8채널 캡처의 PCM과 멀티채널 PCM은 지금처럼 무음이다(Kodi가 멀티채널을 Dolby Digital로 트랜스코딩해 보낸다).
+3. 스테레오 캡처의 PCM(Kodi가 직접 재생하는 음악과 메뉴 효과음)은 FL, FR 베드로 렌더해 보정을 함께 받는다(2026-11-19, `src/pcm.rs`). 비트스트림을 PCM으로 오인해 스피커로 내보내는 사고를 막기 위해, 16비트 캡처는 IEC 61937 동기 워드가 50 ms 넘게 없어야 PCM으로 보고, 비트스트림이 끝난 직후의 50 ms(마지막 버스트의 나머지가 들어 있다)는 내보내지 않는다. `--upmix`를 주면 이 PCM을 libavfilter의 `surround` 필터로 7.1로 업믹스한 뒤 베드로 렌더한다(2026-12-07, `src/upmix.rs`, 지연 1024 샘플). 8채널 캡처의 PCM과 멀티채널 PCM은 지금처럼 무음이다(Kodi가 멀티채널을 Dolby Digital로 트랜스코딩해 보낸다).
 4. FFmpeg는 libavcodec을 `ffmpeg-next` 크레이트로 링크해 쓴다(별도 프로세스가 아니라 패킷 단위 동기 디코딩). 빌드와 실행 환경에 FFmpeg 라이브러리가 필요해진다.
 5. LFE 채널은 배치에 `lfe` 역할 스피커가 있으면 그리로 보내고, 없으면 버린다. 베이스 매니지먼트는 송출기의 DSP가 맡는다(`tasks/dsp.md`).
 
@@ -44,7 +44,7 @@
 - Rust 1.99+(`rust-toolchain.toml`은 1.100.0), edition 2024, 단일 바이너리 크레이트
 - `openjoc-api`, `openjoc-scene` (git, 커밋 고정) — E-AC-3 JOC, 배치 파일 파싱
 - `truehd` (crates.io) — TrueHD 디코딩과 OAMD
-- `ffmpeg-next` (crates.io) + 시스템 FFmpeg 라이브러리 — AC-3, E-AC-3, DTS 계열, 스테레오 PCM 리샘플(libswresample)
+- `ffmpeg-next` (crates.io) + 시스템 FFmpeg 라이브러리 — AC-3, E-AC-3, DTS 계열, 스테레오 PCM 리샘플(libswresample)과 업믹스(libavfilter `surround`)
 - SECS 2R 공개 크레이트 (crates.io, AGPL-3.0-only) — 측정과 보정 계산 (`tasks/dsp.md`)
 
 ## Commands

@@ -17,6 +17,7 @@ mod measure;
 mod pcm;
 mod render;
 mod send;
+mod upmix;
 
 use std::error::Error;
 use std::io::{self, Read, Write};
@@ -35,7 +36,7 @@ use openjoc_api::OpenJocConfig;
 use openjoc_scene::SpeakerLayout;
 
 const USAGE: &str = "usage: atmos67 (--layout PRESET | --layout-file LAYOUT.json) [--input-channels 2|8] [--input-rate HZ]
-           [--input-format S16_LE|S32_LE|FLOAT_LE] [--pcm-channel] < capture > speakers.f32le
+           [--input-format S16_LE|S32_LE|FLOAT_LE] [--pcm-channel] [--upmix] < capture > speakers.f32le
        atmos67 (--layout PRESET | --layout-file LAYOUT.json) --aes67-sources > status.json
        atmos67 (--layout PRESET | --layout-file LAYOUT.json) --aes67-send --ptp-gmid ID [--ptp-domain N] [--aes67-address A.B.C.D] [--aes67-buffer-ms MS]
            [--dsp SECS_EXPORT_DIR] [--volume DB] [--control SOCKET] [--streams STREAMS.json] [--pcm-channel] < speakers.f32le
@@ -83,6 +84,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut input_rate = 192_000u32;
     let mut input_format = pcm::Format::S16;
     let mut print_sources = false;
+    let mut upmix = false;
     let mut send = false;
     let mut send_config = send::Config {
         address: std::net::Ipv4Addr::new(239, 69, 67, 1),
@@ -114,6 +116,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             "--input-rate" => input_rate = value()?.parse()?,
             "--input-format" => input_format = pcm::Format::parse(&value()?).ok_or(USAGE)?,
             "--aes67-sources" => print_sources = true,
+            "--upmix" => upmix = true,
             "--aes67-send" => send = true,
             "--aes67-address" => send_config.address = value()?.parse()?,
             "--aes67-buffer-ms" => send_config.buffer_ms = value()?.parse()?,
@@ -240,6 +243,14 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut gate = (input_channels == 2 && !pcm_only).then(|| pcm::Gate::new(2, input_rate));
     let mut stereo = if input_channels == 2 { Some(pcm::Stereo::new(input_format, input_rate)?) } else { None };
     let stereo_bed = BedMix::new(&layout, &panner, &["FL", "FR"]);
+    // Upmixing for two speakers would only fold it back down.
+    let mut upmix = if upmix && stereo.is_some() && layout.speakers.len() > 2 {
+        Some(upmix::Upmix::new()?)
+    } else {
+        None
+    };
+    let upmix_bed = BedMix::new(&layout, &panner, &upmix::CHANNELS);
+    let mut upmixed = Vec::new();
     let (mut pcm_bytes, mut pcm_frames) = (Vec::new(), Vec::new());
     let mut pcm_reported = false;
     let mut chunk = [0u8; 16384];
@@ -274,7 +285,14 @@ fn run() -> Result<(), Box<dyn Error>> {
                 }
                 pcm_frames.clear();
                 stereo.push(&pcm_bytes, &mut pcm_frames)?;
-                stereo_bed.mix(&pcm_frames, 2, &mut decoded);
+                match &mut upmix {
+                    Some(upmix) => {
+                        upmixed.clear();
+                        upmix.push(&pcm_frames, &mut upmixed)?;
+                        upmix_bed.mix(&upmixed, upmix::CHANNELS.len(), &mut decoded);
+                    }
+                    None => stereo_bed.mix(&pcm_frames, 2, &mut decoded),
+                }
                 output.write(&decoded, true)?;
                 decoded.clear();
             }
@@ -326,6 +344,15 @@ fn run() -> Result<(), Box<dyn Error>> {
                         pcm_reported = false;
                         if let Some(stereo) = &mut stereo {
                             let _ = stereo.reset();
+                        }
+                        // What the upmix holds of the PCM goes out before the
+                        // bitstream, which `decoded` holds but has not written.
+                        if let Some(upmix) = &mut upmix {
+                            upmixed.clear();
+                            upmix.finish(&mut upmixed)?;
+                            let mut tail = Vec::new();
+                            upmix_bed.mix(&upmixed, upmix::CHANNELS.len(), &mut tail);
+                            output.write(&tail, true)?;
                         }
                     }
                     last_burst_at = Some(input_bytes);
