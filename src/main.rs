@@ -161,6 +161,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         || pcm_only && input_channels != 2
         || input_rate == 0
         || send && send_config.gmid.is_empty()
+        || dsp_only && send_config.pcm_channel
         || !send::is_level(send_config.volume_db)
     {
         return Err(USAGE.into());

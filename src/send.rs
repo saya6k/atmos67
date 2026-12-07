@@ -191,6 +191,13 @@ fn plan(names: &[String], first: Ipv4Addr, file: Option<&Path>) -> Result<Vec<Pl
             planned.push((name, address, channels));
         }
     }
+    // Receivers would get two streams mixed on one group, and Dante flows
+    // pick a stream by name.
+    for (index, (name, address, _)) in planned.iter().enumerate() {
+        if planned[..index].iter().any(|(n, a, _)| n == name || a == address) {
+            return Err(format!("stream {name} at {address}: another stream has the same name or address").into());
+        }
+    }
     Ok(planned)
 }
 
@@ -821,6 +828,11 @@ mod tests {
             ]
         );
         std::fs::write(&file, r#"[{"name": "big", "address": "239.1.1.1", "channels": ["L","L","L","L","L","L","L","L","L"]}]"#).unwrap();
+        assert!(plan(&names, Ipv4Addr::new(239, 0, 0, 1), Some(&file)).is_err());
+        // Two streams on one group, or by one name, would reach receivers mixed.
+        std::fs::write(&file, r#"[{"name": "a", "address": "239.1.1.1", "channels": ["L"]}, {"name": "b", "address": "239.1.1.1", "channels": ["R"]}]"#).unwrap();
+        assert!(plan(&names, Ipv4Addr::new(239, 0, 0, 1), Some(&file)).is_err());
+        std::fs::write(&file, r#"[{"name": "a", "address": "239.1.1.1", "channels": ["L"]}, {"name": "a", "address": "239.1.1.2", "channels": ["R"]}]"#).unwrap();
         assert!(plan(&names, Ipv4Addr::new(239, 0, 0, 1), Some(&file)).is_err());
         std::fs::remove_file(file).unwrap();
 

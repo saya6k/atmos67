@@ -123,6 +123,7 @@ fn refuses_conflicting_mode_flags() {
         &["--layout", "5.1", "--aes67-sources", "--aes67-send", "--ptp-gmid", "00-11-22-FF-FE-33-44-55"][..],
         &["--layout", "5.1", "--dsp", "/nonexistent"][..],
         &["--layout", "5.1", "--base", "/nonexistent"][..],
+        &["--layout", "5.1", "--dsp", "/nonexistent", "--dsp-only", "--pcm-channel"][..],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_atmos67"))
             .args(args)

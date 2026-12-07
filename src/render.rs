@@ -370,13 +370,15 @@ fn route(layout: &Layout, panner: &Panner, label: &str, bed: &[&str]) -> Vec<(us
 }
 
 /// The speaker that plays channel `name` as it is: one of that name, or one
-/// within `SNAP_DEGREES` of where the channel belongs.
+/// with a name that is not standard within `SNAP_DEGREES` of where the
+/// channel belongs. A standard speaker there plays its own channel, which
+/// this one folds into instead.
 fn speaker(layout: &Layout, name: &str) -> Option<usize> {
     let named = |s: &crate::layout::Speaker| !s.lfe && canonical(&s.name) == name;
     layout.speakers.iter().position(named).or_else(|| {
         let direction = nominal_direction(name)?;
         let near = |s: &crate::layout::Speaker| {
-            !s.lfe && dot(s.direction, direction) > SNAP_DEGREES.to_radians().cos()
+            !s.lfe && nominal_direction(&s.name).is_none() && dot(s.direction, direction) > SNAP_DEGREES.to_radians().cos()
         };
         layout.speakers.iter().position(near)
     })
@@ -677,6 +679,15 @@ mod tests {
         let custom = layout(&[("Left", -27.0, 0.0), ("Right", 27.0, 0.0), ("Mid", 0.0, 0.0)]);
         let (output, _) = mixed(&custom, &["FL"], &[1.0]);
         assert_eq!(output, [1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_channel_near_a_speaker_of_another_standard_name_folds_into_it() {
+        // SL sits near where BL belongs, but plays its own channel: BL joins
+        // it at -3 dB like any fold.
+        let custom = layout(&[("FL", -30.0, 0.0), ("FR", 30.0, 0.0), ("SL", -132.0, 0.0), ("SR", 132.0, 0.0)]);
+        let (output, _) = mixed(&custom, &SEVEN_ONE, &[0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(output, [0.0, 0.0, FOLD, 0.0]);
     }
 
     #[test]

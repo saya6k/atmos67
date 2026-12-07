@@ -11,11 +11,13 @@
 //! - `finish` designs the correction and exports it as a folder for `--dsp`.
 //!
 //! The sender must already be running the same topology, which a manual
-//! design with the same subwoofer count gives it. Progress goes to standard
+//! design with the same subwoofer count gives it; `start` and `measure`
+//! refuse a sender whose outputs differ. Progress goes to standard
 //! output as one JSON object per line.
 
 use std::error::Error;
 use std::fs;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -87,6 +89,23 @@ fn job(engine: &Engine, request: Request) -> Result<()> {
     }
 }
 
+/// Refuses a sender that does not send `outputs` in this order: each sweep
+/// would come out of another speaker than SECS 2R measures it as.
+fn check_sender(control: &Path, outputs: &[String]) -> Result<()> {
+    let status: serde_json::Value =
+        serde_json::from_str(&crate::latency::ask(&mut UnixStream::connect(control)?, b"status\n")?)?;
+    let sent: Vec<String> = serde_json::from_value(status["outputs"].clone())?;
+    if sent != outputs {
+        return Err(format!(
+            "the sender sends {}; calibrating needs {} (a manual design with the same layout and subwoofer count)",
+            sent.join(" "),
+            outputs.join(" ")
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// The sender's output roles, kept beside the project by `start`.
 fn outputs(options: &Options) -> Result<Vec<String>> {
     Ok(serde_json::from_slice(&fs::read(options.project.join("outputs.json"))?)?)
@@ -94,6 +113,7 @@ fn outputs(options: &Options) -> Result<Vec<String>> {
 
 /// Makes the SECS project for the sender's `outputs` (mains, then SW1…).
 pub fn start(options: &Options, outputs: &[String], microphone_calibration: Option<&Path>) -> Result<()> {
+    check_sender(&options.control, outputs)?;
     fs::create_dir_all(&options.project)?;
     let mains: Vec<&String> = outputs.iter().filter(|r| !r.starts_with("SW")).collect();
     let subs = outputs.len() - mains.len();
@@ -171,6 +191,7 @@ fn open(options: &Options) -> Result<Engine> {
 
 /// Measures every speaker from position `position` (1 first).
 pub fn measure(options: &Options, position: i64) -> Result<()> {
+    check_sender(&options.control, &outputs(options)?)?;
     let engine = open(options)?;
     progress("measuring", &format!("position {position}"));
     job(&engine, Request::MeasurePosition(MeasurePositionParams { position }))?;
@@ -205,4 +226,39 @@ pub fn finish(options: &Options, out: &Path) -> Result<()> {
     call(&engine, Request::ProjectSave(ProjectSaveParams::default()))?;
     progress("done", &out.display().to_string());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+
+    /// A sender that answers one `status` with `outputs`.
+    fn sender(path: &Path, outputs: &[&str]) -> std::thread::JoinHandle<()> {
+        let _ = fs::remove_file(path);
+        let listener = UnixListener::bind(path).unwrap();
+        let reply = format!("ok {}\n", serde_json::json!({ "outputs": outputs }));
+        std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&socket).read_line(&mut line).unwrap();
+            assert_eq!(line, "status\n");
+            (&socket).write_all(reply.as_bytes()).unwrap();
+        })
+    }
+
+    #[test]
+    fn refuses_a_sender_with_its_outputs_in_another_order() {
+        let path = std::env::temp_dir().join(format!("atmos67-calibrate-{}", std::process::id()));
+        let wanted: Vec<String> = ["L", "R", "Lb", "Rb", "Ls", "Rs"].iter().map(|s| s.to_string()).collect();
+        let server = sender(&path, &["L", "R", "Lb", "Rb", "Ls", "Rs"]);
+        check_sender(&path, &wanted).unwrap();
+        server.join().unwrap();
+        // A SECS design with the same channel count, in its own order.
+        let server = sender(&path, &["L", "R", "Ls", "Rs", "Lb", "Rb"]);
+        assert!(check_sender(&path, &wanted).is_err());
+        server.join().unwrap();
+        fs::remove_file(path).unwrap();
+    }
 }

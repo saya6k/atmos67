@@ -22,6 +22,8 @@ pub struct Convolver {
     window: Vec<f64>,
     time: Vec<f64>,
     sum: Vec<Complex<f64>>,
+    /// Working space of both transforms, so a block allocates nothing.
+    scratch: Vec<Complex<f64>>,
 }
 
 impl Convolver {
@@ -55,6 +57,7 @@ impl Convolver {
         Convolver {
             block,
             sum: forward.make_output_vec(),
+            scratch: vec![Complex::default(); forward.get_scratch_len().max(inverse.get_scratch_len())],
             spectra: vec![forward.make_output_vec(); partitions.len().max(1)],
             forward,
             inverse,
@@ -81,7 +84,7 @@ impl Convolver {
         self.newest = (self.newest + 1) % self.spectra.len();
         self.time.copy_from_slice(&self.window);
         self.forward
-            .process(&mut self.time, &mut self.spectra[self.newest])
+            .process_with_scratch(&mut self.time, &mut self.spectra[self.newest], &mut self.scratch)
             .expect("buffer sizes come from the plan");
 
         self.sum.fill(Complex::default());
@@ -97,7 +100,7 @@ impl Convolver {
         self.sum[0].im = 0.0;
         self.sum[n].im = 0.0;
         self.inverse
-            .process(&mut self.sum, &mut self.time)
+            .process_with_scratch(&mut self.sum, &mut self.time, &mut self.scratch)
             .expect("buffer sizes come from the plan");
         block.copy_from_slice(&self.time[n..]);
     }
