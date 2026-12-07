@@ -116,8 +116,16 @@ fn json(text: &str) -> Result<Value> {
     Ok(serde_json::from_str(text).map_err(|e| format!("not a SECS 2R export ({e})"))?)
 }
 
+/// Channel counts and indexes and filter orders, none of which a design
+/// comes near; a damaged file could otherwise make us allocate without bound.
+const MAX_COUNT: u64 = 1024;
+
 fn count(value: &Value) -> Result<usize> {
-    Ok(value.as_u64().ok_or("expected a count")? as usize)
+    let count = value.as_u64().ok_or("expected a count")?;
+    if count > MAX_COUNT {
+        return Err(format!("count {count}; at most {MAX_COUNT}").into());
+    }
+    Ok(count as usize)
 }
 
 fn number(value: &Value, name: &str) -> Result<f64> {
@@ -149,7 +157,7 @@ fn filter(spec: &Value, folder: &Path) -> Result<Filter> {
     let kind = text(spec, "type")?;
     let p = &spec["parameters"];
     let subtype = || text(p, "type");
-    Ok(match kind {
+    let filter = match kind {
         "Biquad" => {
             let freq = number(p, "freq")?;
             if !(freq > 0.0 && freq < RATE / 2.0) {
@@ -218,7 +226,15 @@ fn filter(spec: &Value, folder: &Path) -> Result<Filter> {
         }
         "Gain" => Filter::Gain(gain(p)?),
         other => return Err(format!("unsupported filter type {other}").into()),
-    })
+    };
+    // Parameters at the edge of their range can still overflow, and a NaN
+    // coefficient would silence the channel for good.
+    if let Filter::Biquads(sections) = &filter
+        && !sections.iter().all(|c| [c.b0, c.b1, c.b2, c.a1, c.a2].iter().all(|v| v.is_finite()))
+    {
+        return Err(format!("{kind} coefficients are not finite").into());
+    }
+    Ok(filter)
 }
 
 fn mixer(spec: &Value) -> Result<Mixer> {
@@ -529,6 +545,12 @@ pipeline:
     }
 
     #[test]
+    fn refuses_a_mixer_too_wide_to_be_a_design() {
+        let text = SWAP.replace("IN", "2").replace("\"out\": 2", "\"out\": 2000000000").replace("BYPASS", "");
+        assert!(parse(&text, Path::new(".")).is_err());
+    }
+
+    #[test]
     fn refuses_a_mixer_for_another_channel_count() {
         let text = SWAP.replace("IN", "3").replace("BYPASS", "");
         let error = Pipeline::new(&parse(&text, Path::new(".")).unwrap(), 1).err().unwrap().to_string();
@@ -545,6 +567,11 @@ pipeline:
             r#"  x: {"type": "Delay", "parameters": {"delay": -1, "unit": "ms"}}"#,
             r#"  x: {"type": "Delay", "parameters": {"delay": 999999999, "unit": "samples"}}"#,
             r#"  x: {"type": "Gain", "parameters": {"gain": 10000}}"#,
+            // Coefficients that overflow to infinity or NaN.
+            r#"  x: {"type": "Biquad", "parameters": {"type": "Peaking", "freq": 1000, "q": 1, "gain": -13000}}"#,
+            r#"  x: {"type": "Biquad", "parameters": {"type": "Allpass", "freq": 1000, "q": 1e-310}}"#,
+            // Counts a damaged file could make us allocate for.
+            r#"  x: {"type": "BiquadCombo", "parameters": {"type": "ButterworthLowpass", "freq": 100, "order": 10000000000}}"#,
         ] {
             let text = format!("devices:\n  samplerate: 48000\n  capture: {{\"channels\": 2}}\nfilters:\n{line}\n");
             assert!(parse(&text, Path::new(".")).is_err(), "{line}");

@@ -180,3 +180,18 @@
 | realfft의 `process`가 변환마다 scratch를 할당했다. | 미리 잡은 scratch로 `process_with_scratch`. |
 
 검증(Mac의 docker(socktainer), `rust:alpine`): 디버그 단위 116, `tests/e2e.rs` 19, `tests/send.rs` 9 통과, clippy(`-D warnings`) 경고 없음. 릴리스 `--ignored`: 보정 E2E, SECS 비교 통과. 고치기 전 실패는 e2e 사용법 시험만 돌려서 확인했고, 나머지 새 시험은 고치기 전 코드를 읽어 실패할 것으로 판단했다.
+
+## Nit (같은 날, 브랜치 `fix-review-nits`)
+
+손상된 설정 파일이나 멈춘 클라이언트 같은 경우에 대한 하드닝 여섯.
+
+| 문제 | 고친 뒤 |
+|---|---|
+| `secs-design.json`의 `latency_ms`를 확인하지 않았다. `1e12`면 `--pcm-channel` 송출기가 표시를 그만큼 잡으려다 죽고, 음수면 지연을 음수로 알렸다. | 0~10000 ms가 아니면 거부한다. |
+| CamillaDSP 설정의 채널 수, 인덱스, `BiquadCombo` 차수에 상한이 없었다(`order` 1e10이면 약 40 GB를 잡는다). 32비트에서는 `as usize`가 값을 잘랐다. | 1024를 넘으면 거부한다. |
+| 범위 안의 매개변수로도 계수가 넘칠 수 있었다(Peaking −13000 dB, q 1e-310). NaN 계수는 그 채널을 영영 무음으로 만든다. | 계산한 계수가 유한하지 않으면 거부한다. |
+| `play`가 프레임을 다 보내지 않고 연결을 연 채 멈춘 클라이언트를 기다리며 측정 슬롯을 계속 잡았다. | 프레임 사이에 5초 넘게 아무것도 오지 않으면 오류로 끝낸다. |
+| `dante list --seconds`에 아주 큰 값을 주면 `Instant` 덧셈이 넘쳐 패닉했다. | 오류로 끝낸다. |
+| `tests/calibrate.rs`의 `n - 12`가 12바이트보다 짧은 패킷에 디버그 빌드에서 넘쳤다. | `checked_sub`. |
+
+검증(Mac의 docker(socktainer), `rust:alpine`): 디버그 단위 119, `tests/e2e.rs` 19, `tests/send.rs` 10 통과, clippy(`-D warnings`) 경고 없음. 릴리스 `--ignored`: 보정 E2E, SECS 비교 통과. 고치기 전 실패는 돌려서 확인하지 못했다: `order` 1e10 시험이 고치기 전 코드에서 메모리를 잡다 스왑에 갇혀 그 실행을 멈췄다. 나머지는 고치기 전 코드를 읽어 실패할 것으로 판단했다.

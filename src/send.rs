@@ -80,6 +80,9 @@ const MAX_PLAY_FRAMES: usize = 600 * RATE as usize;
 /// A send time this far from the clock means the clock was stepped or the
 /// process was stalled; the timeline restarts from the clock.
 const MAX_CLOCK_ERROR: u64 = RATE / 10;
+/// Longest a `play` may wait for more of its frames; a client that stalls
+/// longer would hold the measurement slot until it disconnects.
+const PLAY_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct Config {
     /// Multicast address of the first stream; later streams count up from it.
@@ -640,7 +643,9 @@ fn serve(connection: std::os::unix::net::UnixStream, controls: &Controls) {
         let mut close = false;
         let reply = match line.split_whitespace().collect::<Vec<_>>()[..] {
             ["play", count, frames] => {
+                let _ = reader.get_ref().set_read_timeout(Some(PLAY_READ_TIMEOUT));
                 let reply = play(&mut reader, count, frames, controls.channels, &controls.measurement);
+                let _ = reader.get_ref().set_read_timeout(None);
                 close = reply.is_err();
                 reply
             }

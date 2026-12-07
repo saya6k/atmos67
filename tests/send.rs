@@ -438,6 +438,42 @@ fn reports_how_late_a_measurement_went_out() {
 }
 
 #[test]
+fn a_play_that_stops_sending_frames_frees_the_sender() {
+    let _ports = PORTS.lock().unwrap_or_else(|e| e.into_inner());
+    let socket = std::env::temp_dir().join(format!("atmos67-stalled-{}", std::process::id()));
+    let mut child = spawn(Ipv4Addr::new(239, 69, 67, 237), &["--control", socket.to_str().unwrap()]);
+    let connect = || {
+        (0..50)
+            .find_map(|_| {
+                std::thread::sleep(Duration::from_millis(100));
+                UnixStream::connect(&socket).ok()
+            })
+            .expect("control socket")
+    };
+    // A client that announces 100 frames, sends 1 and stays connected.
+    let stalled = connect();
+    let mut message = format!("play {CHANNELS} 100\n").into_bytes();
+    message.extend(std::iter::repeat_n(0u8, CHANNELS * 4));
+    (&stalled).write_all(&message).unwrap();
+    let mut reply = String::new();
+    BufReader::new(&stalled).read_line(&mut reply).unwrap();
+    assert!(reply.starts_with("error:"), "{reply}");
+
+    // Another client can measure again.
+    let next = connect();
+    let mut message = format!("play {CHANNELS} 48\n").into_bytes();
+    message.extend(std::iter::repeat_n(0u8, 48 * CHANNELS * 4));
+    (&next).write_all(&message).unwrap();
+    let mut reply = String::new();
+    BufReader::new(&next).read_line(&mut reply).unwrap();
+    assert!(reply.starts_with("ok "), "{reply}");
+
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
+    let _ = std::fs::remove_file(socket);
+}
+
+#[test]
 fn sends_the_streams_a_plan_names() {
     let _ports = PORTS.lock().unwrap_or_else(|e| e.into_inner());
     let plan = std::env::temp_dir().join(format!("atmos67-streams-{}.json", std::process::id()));

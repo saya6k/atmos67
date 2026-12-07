@@ -60,6 +60,15 @@ impl Design {
         if outputs.is_empty() {
             return Err("design has no outputs".into());
         }
+        // The sender delays its PCM marks by this much, so a damaged value
+        // could make it allocate without bound.
+        let filter_latency_ms = match &manifest["latency_ms"] {
+            serde_json::Value::Null => 0.0,
+            value => value
+                .as_f64()
+                .filter(|ms| (0.0..=10_000.0).contains(ms))
+                .ok_or_else(|| format!("secs-design.json latency_ms {value}; it must be between 0 and 10000 ms"))?,
+        };
 
         let config = Config::load(&config_path(folder, &manifest)?)?;
         let pipeline = Pipeline::new(&config, BLOCK)?;
@@ -78,7 +87,7 @@ impl Design {
         if let Some((_, label)) = labels.iter().enumerate().find(|(index, _)| !routing.contains(index)) {
             return Err(format!("speaker {label} is not in the design").into());
         }
-        let latency_ms = manifest["latency_ms"].as_f64().unwrap_or(0.0) + BLOCK as f64 * 1000.0 / 48_000.0;
+        let latency_ms = filter_latency_ms + BLOCK as f64 * 1000.0 / 48_000.0;
         Ok(Design {
             pipeline,
             channels_in: labels.len(),
@@ -128,6 +137,18 @@ mod tests {
         let manifest = serde_json::json!({ "bypass_config": "configs/room_bypass.yml" });
         assert_eq!(config_path(&folder, &manifest).unwrap(), folder.join("configs/room.yml"));
         assert!(config_path(&folder, &serde_json::json!({})).is_err());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn refuses_a_latency_that_is_not_one() {
+        let folder = std::env::temp_dir().join(format!("atmos67-latency-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        for latency in ["1e12", "-5", "\"soon\""] {
+            fs::write(folder.join("secs-design.json"), format!(r#"{{"inputs": ["FL"], "outputs": ["FL"], "latency_ms": {latency}}}"#)).unwrap();
+            let error = Design::load(&folder, &["FL".to_string()]).err().unwrap().to_string();
+            assert!(error.contains("latency"), "{latency}: {error}");
+        }
         fs::remove_dir_all(folder).unwrap();
     }
 
