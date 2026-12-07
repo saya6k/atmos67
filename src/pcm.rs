@@ -84,7 +84,8 @@ impl Gate {
             .step_by(2)
             .find(|&i| self.pending[i..i + 4] == SYNC);
         if let Some(first) = first_sync {
-            if self.pcm {
+            // Before any sync word, capture quiet long enough is PCM too.
+            if self.pcm || (!self.synced && first >= self.quiet) {
                 self.give(first, out);
             }
             self.pcm = false;
@@ -237,7 +238,8 @@ mod tests {
     fn pcm_ends_exactly_where_the_bitstream_starts_at_any_split() {
         let tune = pcm(2 * QUIET_FRAMES);
         let input = [tune.clone(), burst(600), vec![0; 400], burst(600)].concat();
-        for piece in [1, 2, 3, 7, 4096] {
+        // The last in one read, as at the start of a capture.
+        for piece in [1, 2, 3, 7, 4096, input.len()] {
             let out = run(&mut Gate::new(2, 48_000), &input, piece);
             assert_eq!(out, tune, "pieces of {piece}");
         }

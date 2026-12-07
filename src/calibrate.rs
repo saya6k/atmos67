@@ -95,7 +95,6 @@ fn outputs(options: &Options) -> Result<Vec<String>> {
 /// Makes the SECS project for the sender's `outputs` (mains, then SW1…).
 pub fn start(options: &Options, outputs: &[String], microphone_calibration: Option<&Path>) -> Result<()> {
     fs::create_dir_all(&options.project)?;
-    fs::write(options.project.join("outputs.json"), serde_json::to_vec(outputs)?)?;
     let mains: Vec<&String> = outputs.iter().filter(|r| !r.starts_with("SW")).collect();
     let subs = outputs.len() - mains.len();
     let engine = engine(options, outputs.len());
@@ -158,6 +157,8 @@ pub fn start(options: &Options, outputs: &[String], microphone_calibration: Opti
         call(&engine, Request::MicCalibrationSet(MicCalibrationSetParams { path: file.display().to_string() }))?;
     }
     call(&engine, Request::ProjectSave(ProjectSaveParams::default()))?;
+    // Only once the project is saved, so a failed start leaves no mismatch.
+    fs::write(options.project.join("outputs.json"), serde_json::to_vec(outputs)?)?;
     progress("started", &format!("{} speakers, {subs} subwoofers", mains.len()));
     Ok(())
 }

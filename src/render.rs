@@ -85,17 +85,34 @@ impl Panner {
     /// Per-output gains for a source in `direction`; their squares sum to one.
     pub fn gains(&self, direction: Direction) -> Vec<f32> {
         let direction = normalize(direction);
-        // The enclosing triplet has no negative gain. Where triplets overlap,
-        // or none encloses the source, take the one the source is deepest in.
-        let best = self
-            .triplets
-            .iter()
-            .map(|triplet| (triplet, gains_in(&triplet.inverse, direction)))
-            .max_by(|(_, a), (_, b)| min(a).total_cmp(&min(b)));
-        let mut node_gains = vec![0.0f64; self.directions.len()];
-        if let Some((triplet, gains)) = best {
+        // An enclosing triplet has no negative gain. Where four or more
+        // speakers share a face of the hull, as Lb, Rb, TBL and TBR do, two
+        // ways of splitting it enclose the source: their gains are averaged,
+        // so that the face pans symmetrically and without jumps. Where none
+        // encloses the source, take the triplet it is deepest in.
+        let candidates: Vec<(&Triplet, [f64; 3])> =
+            self.triplets.iter().map(|triplet| (triplet, gains_in(&triplet.inverse, direction))).collect();
+        let enclosing: Vec<_> = candidates.iter().filter(|(_, gains)| min(gains) > -1e-9).collect();
+        let chosen = if enclosing.is_empty() {
+            candidates.iter().max_by(|(_, a), (_, b)| min(a).total_cmp(&min(b))).into_iter().collect()
+        } else {
+            enclosing
+        };
+        // Triplets on either side of an edge agree on it: one split.
+        let mut splits: Vec<Vec<f64>> = Vec::new();
+        for (triplet, gains) in chosen {
+            let mut split = vec![0.0f64; self.directions.len()];
             for (node, gain) in triplet.nodes.iter().zip(gains) {
-                node_gains[*node] = gain.max(0.0);
+                split[*node] = gain.max(0.0);
+            }
+            if !splits.iter().any(|s| s.iter().zip(&split).all(|(a, b)| (a - b).abs() < 1e-9)) {
+                splits.push(split);
+            }
+        }
+        let mut node_gains = vec![0.0f64; self.directions.len()];
+        for split in &splits {
+            for (total, gain) in node_gains.iter_mut().zip(split) {
+                *total += gain / splits.len() as f64;
             }
         }
 
@@ -727,5 +744,26 @@ mod tests {
         let right: Vec<f32> = out.iter().skip(1).step_by(2).copied().collect();
         assert_eq!(left, [1.0, 1.0, 1.0, 1.0, 0.75, 0.5, 0.25, 0.0, 0.0]);
         assert_eq!(right, [0.0, 0.0, 0.5, 0.5, 0.75, 1.0, 1.25, 1.5, 1.5]);
+    }
+
+    #[test]
+    fn a_flat_back_wall_pans_symmetrically_and_smoothly() {
+        // Lb, Rb, TBL and TBR lie in one plane, which two triangulations cover.
+        let layout = seven_one_four();
+        let panner = Panner::new(&layout);
+        let index = |name: &str| layout.speakers.iter().position(|s| s.name == name).unwrap();
+        for elevation in [10.0, 22.5, 35.0] {
+            for azimuth in [140.0, 160.0, 170.0, 179.0] {
+                let left = panner.gains(direction(-azimuth, elevation));
+                let right = panner.gains(direction(azimuth, elevation));
+                for (l, r) in [("Lb", "Rb"), ("TBL", "TBR")] {
+                    assert!((left[index(l)] - right[index(r)]).abs() < 1e-5, "{l} at {azimuth}°, {elevation}°");
+                }
+                assert!(left[index("Lb")] >= left[index("Rb")], "{azimuth}°, {elevation}°: {left:?}");
+            }
+            // Straight behind, either side.
+            let (a, b) = (panner.gains(direction(179.9, elevation)), panner.gains(direction(-179.9, elevation)));
+            assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 0.01), "{a:?} {b:?}");
+        }
     }
 }

@@ -49,9 +49,10 @@ impl TrueHd {
         out: &mut Vec<f32>,
     ) -> Result<(), String> {
         self.stream.clear();
-        self.mat.push(mat_frame, &mut self.stream)?;
-        self.extractor.push_bytes(&self.stream);
-        let result = self.drain(layout, panner, out);
+        let result = self.mat.push(mat_frame, &mut self.stream).and_then(|()| {
+            self.extractor.push_bytes(&self.stream);
+            self.drain(layout, panner, out)
+        });
         if result.is_err() {
             // The objects and their scheduled movement, and the bed's routing,
             // stay: a damaged unit does not change what the stream carries.
@@ -198,5 +199,40 @@ fn name(label: &ChannelLabel) -> &'static str {
         ChannelLabel::Rw => "Rw",
         ChannelLabel::Tc => "TC",
         ChannelLabel::Tfc => "TFC",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::iec61937::{Capture, DATA_TYPE_MAT};
+    use openjoc_scene::SpeakerLayout;
+
+    #[test]
+    fn a_rejected_mat_frame_does_not_spoil_the_ones_after_it() {
+        let layout = Layout::from_openjoc(&SpeakerLayout::preset("5.1").unwrap()).unwrap();
+        let panner = Panner::new(&layout);
+        let mut capture = Capture::new(8, 48_000);
+        capture.feed(include_bytes!("../../tests/fixtures/tones-truehd-5.1.spdif"));
+        let mut frames = Vec::new();
+        while let Some((data_type, payload)) = capture.next_burst() {
+            if data_type == DATA_TYPE_MAT {
+                frames.push(payload.to_vec());
+            }
+        }
+        assert!(frames.len() > 3, "{} MAT frames", frames.len());
+        for broken in 1..frames.len() - 1 {
+            let mut truehd = TrueHd::default();
+            let mut out = Vec::new();
+            for frame in &frames[..broken] {
+                truehd.decode(frame, &layout, &panner, &mut out).unwrap();
+            }
+            assert!(truehd.decode(&frames[broken][..100], &layout, &panner, &mut out).is_err());
+            for (i, frame) in frames.iter().enumerate().skip(broken + 1) {
+                if let Err(e) = truehd.decode(frame, &layout, &panner, &mut out) {
+                    panic!("frame {i} after a rejected frame {broken}: {e}");
+                }
+            }
+        }
     }
 }

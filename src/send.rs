@@ -172,7 +172,8 @@ fn plan(names: &[String], first: Ipv4Addr, file: Option<&Path>) -> Result<Vec<Pl
         let mut channels = Vec::new();
         for channel in wanted {
             let channel = channel.as_str().ok_or_else(|| format!("{name}: a channel is not a name"))?;
-            match names.iter().position(|n| same(n, channel)) {
+            // As written first: LFE1 and LFE2 are both an LFE.
+            match names.iter().position(|n| n == channel).or_else(|| names.iter().position(|n| same(n, channel))) {
                 Some(index) => channels.push(index),
                 None => eprintln!("atmos67: stream {name}: no output {channel} (outputs: {}); left out", names.join(" ")),
             }
@@ -281,7 +282,8 @@ pub fn run(channels_in: usize, names: &[String], config: &Config, design: Option
         });
     }
 
-    let buffer = config.buffer_ms * PACKET_FRAMES * 1000 / RATE as usize;
+    // In packets, at least one.
+    let buffer = (config.buffer_ms * RATE as usize / 1000 / PACKET_FRAMES).max(1);
     let queue = Arc::new((
         Mutex::new(Queue { packets: VecDeque::new(), closed: false }),
         Condvar::new(),
@@ -293,7 +295,7 @@ pub fn run(channels_in: usize, names: &[String], config: &Config, design: Option
     }
 
     let silence = vec![0f32; PACKET_FRAMES * channels];
-    let mut current = 1f32;
+    let mut current = f32::from_bits(gain.load(Ordering::Relaxed));
     let mut scaled = Vec::new();
     let mut playing = false;
     // The least the queue held while playing in the current window.
@@ -317,7 +319,7 @@ pub fn run(channels_in: usize, names: &[String], config: &Config, design: Option
         let packet = {
             let (lock, wake) = &*queue;
             let mut queue = lock.lock().expect("reader does not panic");
-            if queue.packets.len() >= buffer.max(1) || queue.closed {
+            if queue.packets.len() >= buffer || queue.closed {
                 playing = true;
             }
             if playing && !queue.closed {
@@ -485,6 +487,11 @@ impl Volume {
     }
 }
 
+/// Whether `db` is a volume the sender can apply.
+pub fn is_level(db: f64) -> bool {
+    db.is_finite() && Volume { db, muted: false }.gain().is_finite()
+}
+
 /// Reads the frames of a `play` command, waits until they have been sent
 /// and returns the PTP time, in samples, the first was sent at.
 fn play(
@@ -599,7 +606,7 @@ fn serve(connection: std::os::unix::net::UnixStream, controls: &Controls) {
             }
             ["channels"] => Ok(controls.channels.to_string()),
             ["volume", db] => match db.parse::<f64>() {
-                Ok(db) if db.is_finite() => {
+                Ok(db) if is_level(db) => {
                     set_volume(&|v| v.db = db);
                     Ok(String::new())
                 }
@@ -831,5 +838,15 @@ mod tests {
         assert_eq!(packet[..8], [0x20, 0, 0xAB, 0xCD, 10, 0, 0, 2]);
         assert_eq!(&packet[8..], b"application/sdp\0v=0\r\n");
         assert_eq!(sap(true, 0, Ipv4Addr::LOCALHOST, "")[0], 0x24);
+    }
+
+    #[test]
+    fn plans_each_of_two_lfes_onto_its_own_channel() {
+        let file = std::env::temp_dir().join(format!("atmos67-two-lfes-{}.json", std::process::id()));
+        std::fs::write(&file, r#"[{"name": "subs", "address": "239.69.67.1", "channels": ["LFE2", "LFE1"]}]"#).unwrap();
+        let names: Vec<String> = ["FL", "FR", "LFE1", "LFE2"].iter().map(|s| s.to_string()).collect();
+        let planned = plan(&names, Ipv4Addr::new(239, 69, 67, 1), Some(&file)).unwrap();
+        assert_eq!(planned[0].2, [3, 2]);
+        std::fs::remove_file(file).unwrap();
     }
 }

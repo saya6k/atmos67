@@ -155,7 +155,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let pcm_only = input_format != pcm::Format::S16;
     if !matches!(input_channels, 2 | 8) || pcm_only && input_channels != 2 || input_rate == 0
         || send && send_config.gmid.is_empty()
-        || !send_config.volume_db.is_finite()
+        || !send::is_level(send_config.volume_db)
     {
         return Err(USAGE.into());
     }
@@ -239,6 +239,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut last_skipped = None;
     let mut last_error = None;
     let mut last_burst_at = None;
+    let mut last_decoder = None;
     loop {
         let n = stdin.read(&mut chunk)?;
         if n == 0 {
@@ -273,6 +274,13 @@ fn run() -> Result<(), Box<dyn Error>> {
             capture.feed(&chunk[..n]);
         }
         while let Some((data_type, payload)) = capture.next_burst() {
+            // DTS and DTS-HD share a decoder.
+            let decoder = if DATA_TYPE_DTS.contains(&data_type) { DATA_TYPE_DTS_HD } else { data_type };
+            let supported = matches!(decoder, DATA_TYPE_EAC3 | DATA_TYPE_AC3 | DATA_TYPE_MAT | DATA_TYPE_DTS_HD);
+            // Another format right after: what the last decoder holds plays first.
+            if supported && last_decoder.replace(decoder).is_some_and(|last| last != decoder) {
+                end_bitstream(&mut eac3, &mut ac3, &mut dts, &mut truehd, &mut decoded);
+            }
             let result = match data_type {
                 DATA_TYPE_EAC3 => eac3.decode(payload, &layout, &panner, &mut decoded),
                 DATA_TYPE_AC3 => {
