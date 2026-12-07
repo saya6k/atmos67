@@ -107,9 +107,9 @@ fn simulate(first: Ipv4Addr, mic: &Path, stop: &AtomicBool) {
     let mut packet = [0u8; 2048];
     while !stop.load(Ordering::Relaxed) {
         let Ok((n, _)) = rtp.recv_from(&mut packet) else { continue };
-        let (channels, offset) = match n - 12 {
-            1152 => (8, 0),
-            720 => (5, 8),
+        let (channels, offset) = match n.checked_sub(12) {
+            Some(1152) => (8, 0),
+            Some(720) => (5, 8),
             _ => continue,
         };
         let raw = u32::from_be_bytes(packet[4..8].try_into().unwrap());

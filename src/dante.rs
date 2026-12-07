@@ -54,10 +54,10 @@ pub fn discover(wait: Duration) -> Result<Vec<Device>> {
 
 /// The devices that answer within `wait`, or until one satisfies `done`.
 fn discover_until(wait: Duration, done: impl Fn(&Device) -> bool) -> Result<Vec<Device>> {
+    let deadline = Instant::now().checked_add(wait).ok_or("too long a wait")?;
     let daemon = ServiceDaemon::new()?;
     let events = daemon.browse(SERVICE_ARC)?;
     let suffix = format!(".{SERVICE_ARC}");
-    let deadline = Instant::now() + wait;
     let mut found = BTreeMap::new();
     while let Some(left) = deadline.checked_duration_since(Instant::now()) {
         let Ok(event) = events.recv_timeout(left) else { break };
@@ -216,6 +216,11 @@ mod tests {
         assert_eq!(command["receiver_channel_ids"], json!([9, 10, 11, 12]));
         assert_eq!(command["flow_slot_assignments"], json!([1, 2, 3, 4]));
         assert_eq!(command["primary_destination"], json!({ "address": "239.69.67.1", "port": 5004 }));
+    }
+
+    #[test]
+    fn refuses_a_wait_past_the_end_of_time() {
+        assert!(discover(Duration::MAX).is_err());
     }
 
     #[test]
