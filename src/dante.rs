@@ -75,13 +75,7 @@ fn discover_until(wait: Duration, done: impl Fn(&Device) -> bool) -> Result<Vec<
         else {
             continue;
         };
-        let protocol_version = service
-            .get_properties()
-            .iter()
-            .find(|property| property.key() == "arcp_vers")
-            .and_then(|property| property.val())
-            .and_then(|value| std::str::from_utf8(value).ok())
-            .map(String::from);
+        let protocol_version = service.get_property_val_str("arcp_vers").map(String::from);
         let device = Device { name: name.clone(), ipv4, port: service.get_port(), protocol_version };
         let last = done(&device);
         found.insert(name, device);

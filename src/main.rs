@@ -276,17 +276,17 @@ fn run() -> Result<(), Box<dyn Error>> {
             let result = match data_type {
                 DATA_TYPE_EAC3 => eac3.decode(payload, &layout, &panner, &mut decoded),
                 DATA_TYPE_AC3 => {
-                    libav(&mut ac3, Id::AC3)?.decode(payload, &layout, &panner, &mut decoded)
+                    Ffmpeg::get_or_open(&mut ac3, Id::AC3)?.decode(payload, &layout, &panner, &mut decoded)
                 }
                 DATA_TYPE_MAT => truehd.decode(payload, &layout, &panner, &mut decoded),
                 DATA_TYPE_DTS_HD => match dts_hd_frame(payload) {
                     Some(frame) => {
-                        libav(&mut dts, Id::DTS)?.decode(frame, &layout, &panner, &mut decoded)
+                        Ffmpeg::get_or_open(&mut dts, Id::DTS)?.decode(frame, &layout, &panner, &mut decoded)
                     }
                     None => Err("malformed DTS-HD burst".to_owned()),
                 },
                 _ if DATA_TYPE_DTS.contains(&data_type) => {
-                    libav(&mut dts, Id::DTS)?.decode(payload, &layout, &panner, &mut decoded)
+                    Ffmpeg::get_or_open(&mut dts, Id::DTS)?.decode(payload, &layout, &panner, &mut decoded)
                 }
                 _ => {
                     // Null/pause bursts (0, 3) are normal filler; report anything else once.
@@ -343,14 +343,6 @@ fn end_bitstream(
         decoder.reset();
     }
     truehd.reset();
-}
-
-/// The libavcodec decoder in `slot`, created on first use.
-fn libav(slot: &mut Option<Ffmpeg>, id: Id) -> Result<&mut Ffmpeg, String> {
-    if slot.is_none() {
-        *slot = Some(Ffmpeg::new(id)?);
-    }
-    Ok(slot.as_mut().expect("created above"))
 }
 
 struct Output<W> {

@@ -54,7 +54,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::aes67::CHANNELS_PER_STREAM;
-use crate::dsp::design::{BLOCK, Design, speaker};
+use crate::dsp::design::{BLOCK, Design};
 use crate::layout::canonical;
 
 const RATE: u64 = 48_000;
@@ -159,7 +159,7 @@ fn plan(names: &[String], first: Ipv4Addr, file: Option<&Path>) -> Result<Vec<Pl
             })
             .collect());
     };
-    let same = |a: &str, b: &str| canonical(speaker(a)) == canonical(speaker(b));
+    let same = |a: &str, b: &str| canonical(a) == canonical(b);
     let entries: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(file)?)?;
     let mut planned = Vec::new();
     for entry in &entries {

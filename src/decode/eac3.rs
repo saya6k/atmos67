@@ -59,10 +59,7 @@ impl Eac3 {
                 }
             }
         }
-        if self.core.is_none() {
-            self.core = Some(Ffmpeg::new(Id::EAC3)?);
-        }
-        let core = self.core.as_mut().expect("created above");
+        let core = Ffmpeg::get_or_open(&mut self.core, Id::EAC3)?;
         if self.rejected == 0 {
             // The bed decoder last saw some other part of the stream.
             core.reset();
