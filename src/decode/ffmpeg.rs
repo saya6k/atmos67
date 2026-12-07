@@ -44,6 +44,9 @@ const CHANNEL_NAMES: [(u32, &str); 25] = [
     (37, "TSR"),
 ];
 
+/// TC to TBR and the top side pair, by bit position as in `CHANNEL_NAMES`.
+const HEIGHT_CHANNELS: u64 = 0x7f << 11 | 0b11 << 36;
+
 pub struct Ffmpeg {
     id: Id,
     decoder: codec::decoder::Audio,
@@ -115,11 +118,17 @@ impl Ffmpeg {
         Ok(())
     }
 
-    /// Whether the DTS stream last decoded carries DTS:X objects, which
-    /// libavcodec recognises but does not render. It reports them as profiles
-    /// this binding has no name for; every other DTS profile has one.
-    pub fn is_dts_x(&self) -> bool {
-        self.id == Id::DTS && self.decoded && self.decoder.profile() == Profile::Unknown
+    /// Whether the DTS stream last decoded is DTS:X and came out without its
+    /// heights. libavcodec reports DTS:X as profiles this binding has no name
+    /// for; every other DTS profile has one. A libavcodec with upstream's
+    /// height decoder (FFmpeg 1191609d38, patched into the package) decodes
+    /// the standard presentation's four heights; the alternate presentations,
+    /// which carry objects, still come out as the 7.1 bed.
+    pub fn is_dts_x_without_heights(&self) -> bool {
+        self.id == Id::DTS
+            && self.decoded
+            && self.decoder.profile() == Profile::Unknown
+            && self.bed.as_ref().is_some_and(|(mask, _)| mask & HEIGHT_CHANNELS == 0)
     }
 
     /// Forgets the stream so far, for when it stops or changes.
