@@ -334,7 +334,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                     continue;
                 }
             };
-            if !dts_x_reported && dts.as_ref().is_some_and(Ffmpeg::is_dts_x) {
+            if !dts_x_reported && dts.as_ref().is_some_and(Ffmpeg::is_dts_x_without_heights) {
                 eprintln!("atmos67: DTS:X objects are not rendered; playing the channel bed");
                 dts_x_reported = true;
             }
