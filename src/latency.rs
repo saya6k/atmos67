@@ -108,11 +108,13 @@ pub fn measure(control: &Path, capture: &[String], channel: usize) -> Result<f64
     let (program, args) = capture.split_first().ok_or("no capture command")?;
     let mut child = Command::new(program)
         .args(args)
+        // arecord translates its overrun report.
+        .env("LC_ALL", "C")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("{program}: {e}"))?;
-    let overrun = crate::measure::watch_overruns(&mut child);
+    let mut overrun = crate::measure::Overruns::watch(&mut child);
     let mut stdout = child.stdout.take().expect("piped");
     // Stops the recording however this returns, so the microphone is let go.
     let recording = Recording(child);
@@ -145,7 +147,7 @@ pub fn measure(control: &Path, capture: &[String], channel: usize) -> Result<f64
     let _ = stop_tx.send(());
     drop(recording);
     let (bytes, reads) = recorder.join().map_err(|_| "recorder failed")?;
-    if overrun.load(std::sync::atomic::Ordering::Relaxed) {
+    if overrun.seen_by_end() {
         return Err("the microphone's capture overran; measure again".into());
     }
     let recording: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();

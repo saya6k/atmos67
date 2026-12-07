@@ -114,7 +114,7 @@
 
 # 전체 코드 리뷰 (2026-12-07)
 
-브랜치 `fix-review-2026-12`. 전체 코드를 다시 읽고(다른 모델인 Gemini에게 agy로 교차 리뷰를 맡긴 뒤 지적을 코드로 하나씩 확인했다), 확인된 것 가운데 일곱을 고쳤다.
+브랜치 `fix-review-2026-12`. 전체 코드를 다시 읽고(다른 모델인 Gemini에게 agy로 교차 리뷰를 맡긴 뒤 지적을 코드로 하나씩 확인했다), 확인된 것 일곱과, 처음에 확인하지 못했던 둘을 고쳤다.
 
 | 문제 | 고친 뒤 |
 |---|---|
@@ -125,9 +125,8 @@
 | `decode/eac3.rs`: E-AC-3 버스트에 프레임이 하나도 없어도(동기 워드 없음) `Ok`로 끝났다. 오류 로그도 없고 디코딩한 버스트로 쳐서 스트림이 멈췄다는 판정도 늦어졌다. | 오류로 돌려준다. (같은 날 별도 PR, 아래 둘도) |
 | `latency.rs` `arrival`: 상관 피크를 양수 쪽에서만 찾아, 수신기나 앰프가 극성을 뒤집으면 지연을 잘못 쟀다. | 크기로 찾는다. |
 | `main.rs` `--volume`이 `inf`, `NaN`을 받았다(제어 소켓은 거부한다). | 사용법 오류로 끝낸다. |
+| `decode/joc.rs`: OpenJOC는 유닛 하나(1536 + 32프레임, 약 33 ms)를 잡아 두고 내보낸다. 유닛을 거부하면 atmos67이 `drain()` 없이 `reset()`해 그 소리를 버렸다(11-19의 "앞 유닛을 내보낸다"는 수정은 실제로 아무것도 내보내지 않았다). 시험 픽스처로 재 보니 세 유닛 뒤 거부에서 1568프레임이 사라졌다. | 거부하면 `flush()`(drain 후 reset)한다. 시험 `a_rejected_unit_plays_out_the_units_before_it`. (같은 날 별도 PR, 아래도) |
+| `measure.rs`, `latency.rs`: `arecord`의 stderr를 읽는 스레드를 join하지 않아, 녹음을 멈출 때 아직 읽지 않은 overrun 보고를 놓칠 수 있었다. arecord는 이 보고를 번역해서 내므로 로캘에 따라 "overrun"을 찾지 못할 수도 있었다. | 프로세스가 끝난 뒤 그 스레드를 join하고 본다. `arecord`를 `LC_ALL=C`로 실행한다. 시험 `an_overrun_reported_as_the_recording_stops_still_counts`(join 없이는 5번 모두 실패, 고친 뒤 10번 모두 통과). |
 
-남은 것(확인하지 못함):
-
-- OpenJOC가 버스트를 거부할 때 잡고 있던 앞 유닛을 버리는지(`joc.rs`가 `drain()` 없이 `reset()`), 측정 끝 직전의 `arecord` overrun을 놓치는지(감시 스레드를 join하지 않음).
 
 검증(Mac의 docker(socktainer), `rust:alpine`, 디버그): 단위 84, `tests/e2e.rs` 16, `tests/send.rs` 7(세 번 반복) 통과. clippy(`-D warnings`) 경고 없음. socktainer에서는 `tests/send.rs`가 루프백 멀티캐스트 경로(`ip route add 224.0.0.0/4 dev lo`)를 두면 패킷을 하나도 받지 못하고, 경로를 두지 않으면(eth0의 멀티캐스트 루프) 통과했다. 컨테이너 메모리 기본 한도(1 GiB)로는 의존성 컴파일이 30분 넘게 스왑에 갇혀 `-m 6g`로 돌렸다. 샘플 시험, 보정 E2E, armv7은 돌리지 않았다.
