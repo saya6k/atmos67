@@ -106,7 +106,7 @@ impl AudioBackend for Backend {
             channels: usize::from(spec.channels),
             child: None,
             stdout: None,
-            overrun: Arc::default(),
+            overrun: Overruns::default(),
             pending: Vec::new(),
         }))
     }
@@ -126,22 +126,44 @@ impl Backend {
     }
 }
 
-/// Passes on what `child` writes to its standard error, which must be
-/// piped, and raises the returned flag when arecord reports an overrun.
-pub fn watch_overruns(child: &mut Child) -> Arc<AtomicBool> {
-    let overrun = Arc::new(AtomicBool::new(false));
-    if let Some(stderr) = child.stderr.take() {
-        let overrun = Arc::clone(&overrun);
-        std::thread::spawn(move || {
-            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                if line.contains("overrun") {
-                    overrun.store(true, Ordering::Relaxed);
+/// The overruns arecord reports on its standard error, which it passes on.
+#[derive(Default)]
+pub struct Overruns {
+    seen: Arc<AtomicBool>,
+    watcher: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Overruns {
+    /// Watches the standard error of `child`, which must be piped.
+    pub fn watch(child: &mut Child) -> Self {
+        let seen = Arc::new(AtomicBool::new(false));
+        let watcher = child.stderr.take().map(|stderr| {
+            let seen = Arc::clone(&seen);
+            std::thread::spawn(move || {
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    if line.contains("overrun") {
+                        seen.store(true, Ordering::Release);
+                    }
+                    eprintln!("{line}");
                 }
-                eprintln!("{line}");
-            }
+            })
         });
+        Self { seen, watcher }
     }
-    overrun
+
+    /// Whether an overrun has been reported so far.
+    pub fn seen(&self) -> bool {
+        self.seen.load(Ordering::Acquire)
+    }
+
+    /// Whether one was reported at all: once the process has ended, after
+    /// the last of its standard error has been read.
+    pub fn seen_by_end(&mut self) -> bool {
+        if let Some(watcher) = self.watcher.take() {
+            let _ = watcher.join();
+        }
+        self.seen()
+    }
 }
 
 fn gap() -> AudioError {
@@ -190,7 +212,7 @@ struct Input {
     channels: usize,
     child: Option<Child>,
     stdout: Option<ChildStdout>,
-    overrun: Arc<AtomicBool>,
+    overrun: Overruns,
     /// Bytes read but not yet handed out.
     pending: Vec<u8>,
 }
@@ -200,11 +222,13 @@ impl InputSession for Input {
         let (program, args) = self.command.split_first().ok_or_else(|| backend_error("no capture command"))?;
         let mut child = Command::new(program)
             .args(args)
+            // arecord translates its overrun report.
+            .env("LC_ALL", "C")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| backend_error(format!("{program}: {e}")))?;
-        self.overrun = watch_overruns(&mut child);
+        self.overrun = Overruns::watch(&mut child);
         let mut stdout = child.stdout.take().expect("piped");
         // Recording counts as started once the device delivers.
         let mut first = vec![0u8; 4 * self.channels];
@@ -223,7 +247,7 @@ impl InputSession for Input {
         if cancel.is_cancelled() {
             return Err(AudioError::Cancelled);
         }
-        if self.overrun.load(Ordering::Relaxed) {
+        if self.overrun.seen() {
             return Err(gap());
         }
         let stdout = self.stdout.as_mut().ok_or_else(|| backend_error("capture not started"))?;
@@ -252,7 +276,7 @@ impl InputSession for Input {
             let _ = child.wait();
         }
         // Reported once the recording had been read through is a gap too.
-        if self.overrun.load(Ordering::Relaxed) {
+        if self.overrun.seen_by_end() {
             return Err(gap());
         }
         Ok(())
@@ -342,6 +366,27 @@ mod tests {
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(300));
+        let failed = input.stop();
+        assert!(matches!(failed, Err(AudioError::Recording { issue: RecordingIssue::Gap, .. })), "{failed:?}");
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn an_overrun_reported_as_the_recording_stops_still_counts() {
+        let file = std::env::temp_dir().join(format!("atmos67-late-overrun-{}", std::process::id()));
+        std::fs::write(&file, vec![0u8; 4 * 4800]).unwrap();
+        // The report reaches the pipe only after the recording is stopped. Its
+        // writer starts before the audio, so stopping cannot come first.
+        let script = format!("(sleep 0.2; echo 'overrun!!! (at least 2.5 ms long)' >&2) & cat {}; sleep 1", file.display());
+        let backend = backend(PathBuf::new(), vec!["sh".into(), "-c".into(), script]);
+        let spec = StreamSpec { sample_rate: 48_000, channels: 1 };
+        let mut input = backend.open_input(&endpoint(&backend, "plughw:1,0"), spec, ShareMode::SharedAutoConvert).unwrap();
+        input.start().unwrap();
+        let mut buffer = [0f32; 1024];
+        let mut read = 0;
+        while read < 4800 {
+            read += input.read_into(&mut buffer, &CancelToken::new()).unwrap().frames;
+        }
         let failed = input.stop();
         assert!(matches!(failed, Err(AudioError::Recording { issue: RecordingIssue::Gap, .. })), "{failed:?}");
         std::fs::remove_file(file).unwrap();
