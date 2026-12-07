@@ -390,6 +390,54 @@ fn plays_measurement_frames_from_its_socket_in_place_of_the_program() {
 }
 
 #[test]
+fn reports_how_late_a_measurement_went_out() {
+    let _ports = PORTS.lock().unwrap_or_else(|e| e.into_inner());
+    let socket = std::env::temp_dir().join(format!("atmos67-late-{}", std::process::id()));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_atmos67"))
+        .args(["--layout", "7.1.4", "--aes67-send", "--aes67-address", "239.69.67.235", "--ptp-gmid", GMID])
+        .args(["--control", socket.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let connection = (0..50)
+        .find_map(|_| {
+            std::thread::sleep(Duration::from_millis(100));
+            UnixStream::connect(&socket).ok()
+        })
+        .expect("control socket");
+
+    // Half a second of measurement, stalled for 30 ms in the middle: too
+    // little to restart the timeline, enough for receivers to drop packets.
+    let frames = 24_000;
+    let mut message = format!("play {CHANNELS} {frames}\n").into_bytes();
+    message.extend(std::iter::repeat_n(0.1f32.to_le_bytes(), frames * CHANNELS).flatten());
+    (&connection).write_all(&message).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let pid = child.id().to_string();
+    assert!(Command::new("kill").args(["-STOP", &pid]).status().unwrap().success());
+    std::thread::sleep(Duration::from_millis(30));
+    assert!(Command::new("kill").args(["-CONT", &pid]).status().unwrap().success());
+    let mut reply = String::new();
+    BufReader::new(&connection).read_line(&mut reply).unwrap();
+    assert!(reply.starts_with("ok "), "{reply}");
+
+    drop(child.stdin.take());
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let log = String::from_utf8_lossy(&output.stderr);
+    let late: f64 = log
+        .lines()
+        .find_map(|line| line.strip_prefix("atmos67: measurement sent, at most "))
+        .and_then(|rest| rest.strip_suffix(" ms late"))
+        .unwrap_or_else(|| panic!("{log}"))
+        .parse()
+        .unwrap();
+    assert!(late >= 25.0, "{late} ms");
+    let _ = std::fs::remove_file(socket);
+}
+
+#[test]
 fn sends_the_streams_a_plan_names() {
     let _ports = PORTS.lock().unwrap_or_else(|e| e.into_inner());
     let plan = std::env::temp_dir().join(format!("atmos67-streams-{}.json", std::process::id()));

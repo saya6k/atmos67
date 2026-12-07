@@ -82,6 +82,10 @@ impl Layout {
     /// directions; custom layouts carry their own coordinates.
     pub fn from_openjoc(layout: &SpeakerLayout) -> Result<Self, String> {
         let coordinates = layout.channel_coordinates();
+        // Without back surrounds, as in 5.1, the surrounds sit behind the
+        // side (ITU-R BS.775). At the side, with the poles, they would lie
+        // in a plane through the listener and nothing would pan behind.
+        let has_back = layout.channel_labels().iter().any(|name| matches!(canonical(name), "Lb" | "Rb"));
         let speakers = layout
             .channel_labels()
             .iter()
@@ -91,6 +95,8 @@ impl Layout {
                 let direction = match coordinates.get(index) {
                     Some(position) => from_room_position(position.map(f64::from)),
                     None if lfe => [0.0, 1.0, 0.0],
+                    None if !has_back && canonical(name) == "Ls" => direction(-110.0, 0.0),
+                    None if !has_back && canonical(name) == "Rs" => direction(110.0, 0.0),
                     None => nominal_direction(name)
                         .ok_or_else(|| format!("no known direction for speaker {name}"))?,
                 };
