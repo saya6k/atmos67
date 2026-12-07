@@ -119,12 +119,8 @@ pub fn write(folder: &Path, labels: &[String], base: Option<&Path>, settings: &S
         Some(base) => copy_base(base, folder)?,
         None => scratch(labels, settings)?,
     };
-    let outputs: Vec<String> = manifest["outputs"]
-        .as_array()
-        .ok_or("secs-design.json has no outputs")?
-        .iter()
-        .map(|v| v.as_str().unwrap_or_default().to_string())
-        .collect();
+    let outputs: Vec<String> =
+        serde_json::from_value(manifest["outputs"].clone()).map_err(|_| "secs-design.json has no outputs")?;
     // Settings kept from another layout or subwoofer count do not stop the
     // rest of the correction.
     for role in settings.trims.keys().chain(settings.delays.keys()) {

@@ -65,6 +65,14 @@ impl Ffmpeg {
         })
     }
 
+    /// The decoder in `slot`, opened on first use.
+    pub fn get_or_open(slot: &mut Option<Self>, id: Id) -> Result<&mut Self, String> {
+        if slot.is_none() {
+            *slot = Some(Self::new(id)?);
+        }
+        Ok(slot.as_mut().expect("opened above"))
+    }
+
     /// Decodes one access unit and appends the rendered frames to `out`.
     pub fn decode(
         &mut self,

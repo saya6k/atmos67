@@ -23,8 +23,8 @@ pub fn direction(azimuth: f64, elevation: f64) -> Direction {
     [az.sin() * el.cos(), az.cos() * el.cos(), el.sin()]
 }
 
-/// Maps the channel names used by FFmpeg, TrueHD and layout files onto one
-/// spelling, so a decoded channel can be matched to a speaker by name.
+/// Maps the channel names used by FFmpeg, TrueHD, layout files and SECS 2R
+/// roles onto one spelling, so a channel can be matched to a speaker by name.
 pub fn canonical(label: &str) -> &str {
     match label {
         "L" => "FL",
@@ -36,12 +36,12 @@ pub fn canonical(label: &str) -> &str {
         "BL" | "Lrs" | "Lsr" => "Lb",
         "BR" | "Rrs" | "Rsr" => "Rb",
         "BC" => "Cs",
-        "Ltf" => "TFL",
-        "Rtf" => "TFR",
-        "Ltr" => "TBL",
-        "Rtr" => "TBR",
-        "TSL" | "Lts" => "Ltm",
-        "TSR" | "Rts" => "Rtm",
+        "Ltf" | "Tfl" => "TFL",
+        "Rtf" | "Tfr" => "TFR",
+        "Ltr" | "Tbl" => "TBL",
+        "Rtr" | "Tbr" => "TBR",
+        "TSL" | "Lts" | "Tml" => "Ltm",
+        "TSR" | "Rts" | "Tmr" => "Rtm",
         "WL" => "Lw",
         "WR" => "Rw",
         other => other,

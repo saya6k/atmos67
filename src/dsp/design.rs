@@ -46,33 +46,13 @@ pub fn config_path(folder: &Path, manifest: &serde_json::Value) -> Result<PathBu
     }
 }
 
-/// The rendered speaker name of a SECS 2R input role.
-pub fn speaker(role: &str) -> &str {
-    match role {
-        "L" => "FL",
-        "R" => "FR",
-        "C" => "FC",
-        "Tfl" => "TFL",
-        "Tfr" => "TFR",
-        "Tbl" => "TBL",
-        "Tbr" => "TBR",
-        "Tml" => "Ltm",
-        "Tmr" => "Rtm",
-        other => other,
-    }
-}
-
 impl Design {
     /// Loads the design in `folder` for rendered channels named `labels`.
     pub fn load(folder: &Path, labels: &[String]) -> Result<Design, Box<dyn Error>> {
         let manifest: serde_json::Value = serde_json::from_slice(&fs::read(folder.join("secs-design.json"))?)?;
         let names = |key: &str| -> Result<Vec<String>, Box<dyn Error>> {
-            manifest[key]
-                .as_array()
-                .ok_or_else(|| format!("secs-design.json has no `{key}`"))?
-                .iter()
-                .map(|v| Ok(v.as_str().ok_or("role name")?.to_string()))
-                .collect()
+            serde_json::from_value(manifest[key].clone())
+                .map_err(|_| format!("secs-design.json has no list of roles `{key}`").into())
         };
         let (inputs, outputs) = (names("inputs")?, names("outputs")?);
 
@@ -87,7 +67,7 @@ impl Design {
             .map(|role| {
                 labels
                     .iter()
-                    .position(|label| canonical(label) == speaker(role))
+                    .position(|label| canonical(label) == canonical(role))
                     .ok_or_else(|| format!("design input {role} has no speaker in the layout"))
             })
             .collect::<Result<Vec<_>, _>>()?;

@@ -19,7 +19,6 @@ pub struct Depacketizer {
     buf: Vec<u8>,
     pos: usize,
     payload: Vec<u8>,
-    last_type: u8,
 }
 
 impl Depacketizer {
@@ -28,11 +27,6 @@ impl Depacketizer {
         self.buf.drain(..self.pos);
         self.pos = 0;
         self.buf.extend_from_slice(pcm);
-    }
-
-    /// The burst most recently returned by `next_burst`.
-    fn last_burst(&self) -> Option<(u8, &[u8])> {
-        Some((self.last_type, &self.payload))
     }
 
     /// Returns the next complete burst as (data type, payload in bitstream
@@ -65,7 +59,6 @@ impl Depacketizer {
             }
             self.payload.truncate(len);
             self.pos += HEADER_BYTES + padded;
-            self.last_type = data_type;
             return Some((data_type, &self.payload));
         }
     }
@@ -136,13 +129,13 @@ impl Capture {
             while let Some((data_type, _)) = self.all.next_burst() {
                 if matches!(data_type, DATA_TYPE_MAT | DATA_TYPE_DTS_HD) {
                     self.since_high_bitrate = 0;
-                    return self.all.last_burst();
+                    return Some((data_type, &self.all.payload));
                 }
             }
         }
-        while self.pair.next_burst().is_some() {
+        while let Some((data_type, _)) = self.pair.next_burst() {
             if self.since_high_bitrate >= self.holdoff {
-                return self.pair.last_burst();
+                return Some((data_type, &self.pair.payload));
             }
         }
         None

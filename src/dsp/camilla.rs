@@ -30,7 +30,6 @@ enum Filter {
 
 struct Mixer {
     inputs: usize,
-    outputs: usize,
     /// For each output channel, its sources as (input channel, linear gain).
     mapping: Vec<Vec<(usize, f64)>>,
 }
@@ -209,7 +208,7 @@ fn mixer(spec: &Value) -> Result<Mixer> {
             slot.push((count(&source["channel"])?, gain(source)?));
         }
     }
-    Ok(Mixer { inputs, outputs, mapping })
+    Ok(Mixer { inputs, mapping })
 }
 
 fn step(spec: &Value) -> Result<Step> {
@@ -284,7 +283,7 @@ impl Processor {
 }
 
 enum Stage {
-    Mixer { outputs: usize, mapping: Vec<Vec<(usize, f64)>> },
+    Mixer { mapping: Vec<Vec<(usize, f64)>> },
     Filter { channel: usize, chain: Vec<Processor> },
 }
 
@@ -316,8 +315,8 @@ impl Pipeline {
                     if let Some(source) = mixer.mapping.iter().flatten().find(|(input, _)| *input >= channels) {
                         return Err(format!("mixer {name} reads channel {} of {channels}", source.0).into());
                     }
-                    channels = mixer.outputs;
-                    stages.push(Stage::Mixer { outputs: mixer.outputs, mapping: mixer.mapping.clone() });
+                    channels = mixer.mapping.len();
+                    stages.push(Stage::Mixer { mapping: mixer.mapping.clone() });
                 }
                 Step::Filter { channels: targets, names } => {
                     for &channel in targets {
@@ -363,8 +362,8 @@ impl Pipeline {
         assert_eq!(channels.len(), self.inputs, "pipeline input channels");
         for stage in &mut self.stages {
             match stage {
-                Stage::Mixer { outputs, mapping } => {
-                    self.scratch.resize_with(*outputs, Vec::new);
+                Stage::Mixer { mapping } => {
+                    self.scratch.resize_with(mapping.len(), Vec::new);
                     for (out, sources) in self.scratch.iter_mut().zip(mapping.iter()) {
                         out.clear();
                         out.resize(self.block, 0.0);
