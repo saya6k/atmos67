@@ -36,7 +36,7 @@
 - 스피커 배치는 지금 쓰는 OpenJOC JSON 형식(방위각·고도·역할)을 그대로 읽는다.
 - 베드 채널은 표준 위치의 정지 음원으로 다룬다. 배치에 그 위치의 스피커가 있으면(각도 차 5° 이내) 그 스피커 하나로만 보낸다.
 - 그런 스피커가 없는 FC, Ls/Rs, Lb/Rb는 표준 다운믹스(ITU-R BS.775, Dolby Lo/Ro와 7.1→5.1) 계수로 접는다(2026-11-25). FC는 FL, FR에 −3 dB씩 나눈다. 사이드나 백 서라운드는 같은 쪽의 다른 서라운드로, 그것도 없으면 같은 쪽 앞 스피커로 보낸다. 접히는 스피커에 베드의 다른 채널이 이미 가면 −3 dB, 아니면(5.1(back) 베드를 사이드 스피커로 옮길 때처럼) 0 dB다. 이름을 모르는 스피커가 접을 스피커보다 그 채널 위치에 가까우면(사용자 배치) VBAP로 패닝한다. 표준 이름의 높이·와이드 스피커는 이 비교에 넣지 않는다. 높이와 와이드 채널은 표준이 없어 VBAP로 패닝한다.
-- 객체는 OAMD의 위치와 게인을 따르고, 메타데이터 갱신 사이는 보간한다.
+- 객체는 OAMD의 위치와 게인을 따르고, 메타데이터 갱신 사이는 보간한다. TrueHD Atmos 객체의 패닝은 ETSI TS 103 448(점·크기·발산, 스냅, 구역, 높이 끄기, 트림)을 따르고, 스피커의 패너 목표점은 방향에서 계산한다(`src/room.rs`, SpatialAudioBridge에서 옮김, Apache-2.0. 2026-12-07).
 - 게인은 파워 보존(제곱합 1)으로 정규화한다.
 
 ## Tech Stack
@@ -65,7 +65,8 @@ src/main.rs          인자 처리, 입력 루프, 캡처 클록에 맞춘 출�
 src/iec61937.rs      IEC 61937 버스트 추출 (현행)
 src/mat.rs           MAT 프레임 해체 → TrueHD 액세스 유닛 / MAT PCM 감지
 src/layout.rs        스피커 배치와 표준 채널 위치
-src/render.rs        VBAP 렌더러 (베드, 객체)
+src/render.rs        VBAP 렌더러 (베드), 객체 믹서
+src/room.rs          TS 103 448 객체 패너 (TrueHD Atmos)
 src/decode/joc.rs    OpenJOC 세션 (현행 코드를 옮김)
 src/decode/ffmpeg.rs libavcodec 디코더 (AC-3, E-AC-3, DTS)
 src/decode/truehd.rs truehd 크레이트 디코더와 OAMD → 객체

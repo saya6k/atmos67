@@ -15,6 +15,7 @@ use truehd::utils::errors::ExtractError;
 use crate::layout::Layout;
 use crate::mat::Mat;
 use crate::render::{BedMix, ObjectMix, Panner, channel_gains};
+use crate::room::{Object, trim_gain};
 
 /// Decoded samples are 24-bit.
 const SCALE: f32 = 8_388_608.0;
@@ -153,6 +154,7 @@ fn schedule(mix: &mut ObjectMix, payload: &ObjectAudioMetadataPayload, layout: &
         .filter_map(|index| BED_CHANNELS.get(index).copied())
         .collect();
     let positions = payload.get_damf_pos();
+    let divergence = payload.extended_object_element.as_ref();
     let update = &element.md_update_info;
     for (object, blocks) in element.object_data.iter().enumerate() {
         for (index, (block, timing)) in blocks.iter().zip(&update.block_update_info).enumerate() {
@@ -167,8 +169,30 @@ fn schedule(mix: &mut ObjectMix, payload: &ObjectAudioMetadataPayload, layout: &
             } else if object < beds.len() + program.num_isf_objects {
                 // Intermediate spatial format channels are not rendered.
                 vec![0.0; layout.speakers.len()]
-            } else if let Some(&position) = positions.get(object).and_then(|p| p.get(index)) {
-                panner.room_gains(position)
+            } else if let Some(&[x, y, z]) = positions.get(object).and_then(|p| p.get(index)) {
+                let info = &block.object_render_info;
+                let source = panner.room.preprocess(Object {
+                    // From DAMF coordinates (x and y from -1 to 1, y = 1 at
+                    // the front) to TS 103 448 room coordinates.
+                    position: [x / 2.0 + 0.5, 0.5 - y / 2.0, z].map(|v| v as f32),
+                    size: info.object_size.map(|s| s as f32),
+                    divergence: divergence
+                        .and_then(|e| e.object_div_block.get(object)?.get(index))
+                        .filter(|d| d.b_object_divergence)
+                        .map_or(0.0, |d| d.object_divergence as f32),
+                    // Screen anchoring would need the screen's size; taking
+                    // it to span the front pair leaves positions as they
+                    // are, but it still cancels snap (clause 5.1.2.2).
+                    snap: info.b_object_snap && !info.b_object_use_screen_ref,
+                    zone: info.zone_constraints_idx,
+                    elevation: info.b_enable_elevation,
+                });
+                let trim = trim_gain(payload.trim_element.as_ref(), object, panner.room.trim_layout(&source), source.position);
+                let mut gains = panner.room.gains(&source);
+                for g in &mut gains {
+                    *g *= trim;
+                }
+                gains
             } else {
                 vec![0.0; layout.speakers.len()]
             };
