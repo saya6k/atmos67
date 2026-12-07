@@ -8,7 +8,8 @@
 
 use std::collections::VecDeque;
 
-use crate::layout::{Direction, Layout, canonical, direction, dot, nominal_direction, normalize};
+use crate::layout::{Direction, Layout, canonical, dot, nominal_direction, normalize};
+use crate::room::Room;
 
 const UP: Direction = [0.0, 0.0, 1.0];
 const DOWN: Direction = [0.0, 0.0, -1.0];
@@ -32,6 +33,8 @@ pub struct Panner {
     outputs: Vec<usize>,
     output_count: usize,
     triplets: Vec<Triplet>,
+    /// Object panning in the Atmos room, for TrueHD Atmos objects.
+    pub room: Room,
 }
 
 impl Panner {
@@ -81,6 +84,7 @@ impl Panner {
             outputs,
             output_count: layout.speakers.len(),
             triplets,
+            room: Room::new(layout),
         }
     }
 
@@ -155,36 +159,6 @@ impl Panner {
             out[self.outputs[node]] = (p / total.max(f64::MIN_POSITIVE)).sqrt() as f32;
         }
         out
-    }
-}
-
-impl Panner {
-    /// Gains for a position in the Dolby Atmos room: a cube with x from -1
-    /// (left wall) to 1, y from 1 (front wall) to -1, z from 0 (ear level)
-    /// to 1 (ceiling). Sources on the walls or ceiling are panned by
-    /// direction; towards the middle of the room they spread over all
-    /// speakers. Object size, snap and zone constraints are not modelled.
-    pub fn room_gains(&self, [x, y, z]: [f64; 3]) -> Vec<f32> {
-        let radius = x.abs().max(y.abs());
-        let elevation = z.atan2(radius).to_degrees();
-        // The cube's front corners are the front left and right speakers,
-        // which sit at 30 degrees; the ceiling corners sit at 45.
-        let front = 30.0 + 15.0 * (elevation.abs() / 45.0).min(1.0);
-        let cube_azimuth = if radius > 0.0 { x.atan2(y).to_degrees() } else { 0.0 };
-        let azimuth = match cube_azimuth.abs() {
-            a if a <= 45.0 => a * front / 45.0,
-            a if a <= 90.0 => front + (a - 45.0) * (90.0 - front) / 45.0,
-            a => a,
-        }
-        .copysign(cube_azimuth);
-        let mut gains = self.gains(direction(azimuth, elevation));
-        let on_surface = radius.max(z.abs()).min(1.0) as f32;
-        let spread = (1.0 - on_surface) / self.outputs.len().max(1) as f32;
-        for output in &self.outputs {
-            let gain = &mut gains[*output];
-            *gain = (on_surface * *gain * *gain + spread).sqrt();
-        }
-        gains
     }
 }
 
@@ -468,7 +442,7 @@ fn sub(u: Direction, v: Direction) -> Direction {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::Speaker;
+    use crate::layout::{Speaker, direction};
 
     fn layout(speakers: &[(&str, f64, f64)]) -> Layout {
         Layout {
@@ -697,41 +671,6 @@ mod tests {
         assert_eq!(output, [1.0, 0.0]);
         assert_eq!(dropped, ["LFE", "Mystery"]);
     }
-    #[test]
-    fn atmos_room_corners_are_the_speakers() {
-        let panner = Panner::new(&seven_one_four());
-        // FL FR FC LFE Lb Rb Ls Rs TFL TFR TBL TBR
-        let corners = [
-            ([-1.0, 1.0, 0.0], 0),
-            ([1.0, 1.0, 0.0], 1),
-            ([0.0, 1.0, 0.0], 2),
-            ([-1.0, -1.0, 0.0], 4),
-            ([1.0, -1.0, 0.0], 5),
-            ([-1.0, 0.0, 0.0], 6),
-            ([1.0, 0.0, 0.0], 7),
-            ([-1.0, 1.0, 1.0], 8),
-            ([1.0, 1.0, 1.0], 9),
-            ([-1.0, -1.0, 1.0], 10),
-            ([1.0, -1.0, 1.0], 11),
-        ];
-        for (position, speaker) in corners {
-            assert_eq!(active(&panner.room_gains(position)), [speaker], "{position:?}");
-        }
-    }
-
-    #[test]
-    fn the_middle_of_the_room_is_every_speaker_equally() {
-        let panner = Panner::new(&seven_one_four());
-        let gains = panner.room_gains([0.0, 0.0, 0.0]);
-        assert_eq!(active(&gains).len(), 11);
-        assert!((power(&gains) - 1.0).abs() < 1e-5);
-        assert!((gains[0] - gains[11]).abs() < 1e-6);
-        // Halfway to the left wall leans left without leaving the others silent.
-        let gains = panner.room_gains([-0.5, 0.0, 0.0]);
-        assert!(gains[6] > 2.0 * gains[7] && gains[7] > 0.0, "{gains:?}");
-        assert!((power(&gains) - 1.0).abs() < 1e-5);
-    }
-
     #[test]
     fn a_bed_short_of_names_drops_the_rest_and_keeps_its_frames() {
         let stereo = layout(&[("FL", -30.0, 0.0), ("FR", 30.0, 0.0)]);

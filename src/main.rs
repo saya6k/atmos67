@@ -16,6 +16,7 @@ mod mat;
 mod measure;
 mod pcm;
 mod render;
+mod room;
 mod send;
 mod upmix;
 
