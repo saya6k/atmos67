@@ -221,6 +221,19 @@ impl ObjectMix {
         }
     }
 
+    pub fn object_count(&self) -> usize {
+        self.objects.len()
+    }
+
+    /// Drops queued metadata moves while keeping each object's current gains,
+    /// used after a damaged frame skips audio and invalidates pending times.
+    pub fn clear_updates(&mut self) {
+        for object in &mut self.objects {
+            object.updates.clear();
+            object.ramp_left = 0;
+        }
+    }
+
     /// Moves an object to `target` gains, starting `delay` frames from now
     /// and arriving `ramp` frames after that. Updates queued for that time
     /// or later came from older metadata, which this one supersedes.
@@ -239,6 +252,9 @@ impl ObjectMix {
     /// Appends the mixed frames of interleaved `input`, one channel per
     /// object, to `output`.
     pub fn mix(&mut self, input: &[f32], channels: usize, output: &mut Vec<f32>) {
+        if channels == 0 {
+            return;
+        }
         for frame in input.chunks_exact(channels) {
             let start = output.len();
             output.resize(start + self.output_count, 0.0);
@@ -730,6 +746,21 @@ mod tests {
         let mut out = Vec::new();
         mix.mix(&[1.0; 8], 1, &mut out);
         assert_eq!(out, [0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn object_mix_with_zero_channels_does_not_panic_and_clear_updates_drops_pending() {
+        let mut mix = ObjectMix::new(1, 2);
+        let mut out = Vec::new();
+        mix.mix(&[], 0, &mut out);
+        assert!(out.is_empty());
+        mix.schedule(0, 0, 0, vec![1.0, 0.0]);
+        mix.mix(&[1.0], 1, &mut out);
+        mix.schedule(0, 2, 0, vec![0.0, 1.0]);
+        mix.clear_updates();
+        out.clear();
+        mix.mix(&[1.0; 4], 1, &mut out);
+        assert_eq!(out, [1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0]);
     }
 
     #[test]

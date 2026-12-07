@@ -102,6 +102,7 @@ fn simulate(first: Ipv4Addr, mic: &Path, stop: &AtomicBool) {
     let (mut fifo, mut backlog) = (None, Vec::new());
     // Microphone samples from `base` on, still being added to.
     let (mut base, mut latest) = (None::<u64>, 0u64);
+    let mut last_raw: Option<(u32, u64)> = None;
     let mut pending: VecDeque<f32> = VecDeque::new();
     let mut packet = [0u8; 2048];
     while !stop.load(Ordering::Relaxed) {
@@ -111,7 +112,12 @@ fn simulate(first: Ipv4Addr, mic: &Path, stop: &AtomicBool) {
             720 => (5, 8),
             _ => continue,
         };
-        let timestamp = u64::from(u32::from_be_bytes(packet[4..8].try_into().unwrap()));
+        let raw = u32::from_be_bytes(packet[4..8].try_into().unwrap());
+        let timestamp = match last_raw {
+            None => u64::from(raw),
+            Some((prev_raw, prev_ts)) => prev_ts.wrapping_add_signed(i64::from(raw.wrapping_sub(prev_raw) as i32)),
+        };
+        last_raw = Some((raw, timestamp));
         let start = *base.get_or_insert(timestamp);
         latest = latest.max(timestamp);
         for (frame, samples) in packet[12..n].chunks_exact(channels * 3).enumerate() {

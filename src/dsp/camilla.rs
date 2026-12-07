@@ -18,6 +18,8 @@ use super::conv::Convolver;
 use super::Delay;
 
 const RATE: f64 = 48_000.0;
+/// Ten seconds at 48 kHz; caps delay line allocation on malformed configs.
+const MAX_DELAY_SAMPLES: f64 = 10.0 * RATE;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -137,6 +139,9 @@ fn gain(value: &Value) -> Result<f64> {
         Some("linear") => gain,
         Some(other) => return Err(format!("gain scale {other}").into()),
     };
+    if !linear.is_finite() {
+        return Err(format!("invalid gain {gain}").into());
+    }
     Ok(if value["inverted"].as_bool() == Some(true) { -linear } else { linear })
 }
 
@@ -147,9 +152,24 @@ fn filter(spec: &Value, folder: &Path) -> Result<Filter> {
     Ok(match kind {
         "Biquad" => {
             let freq = number(p, "freq")?;
-            let q = || number(p, "q");
+            if !(freq > 0.0 && freq < RATE / 2.0) {
+                return Err(format!("biquad freq {freq} out of range").into());
+            }
+            let q = || -> Result<f64> {
+                let q = number(p, "q")?;
+                if !(q > 0.0 && q.is_finite()) {
+                    return Err(format!("biquad q {q} must be positive").into());
+                }
+                Ok(q)
+            };
             Filter::Biquads(vec![match subtype()? {
-                "Peaking" => Coefficients::peaking(RATE, freq, q()?, number(p, "gain")?),
+                "Peaking" => {
+                    let gain_db = number(p, "gain")?;
+                    if !10f64.powf(gain_db / 40.0).is_finite() {
+                        return Err(format!("peaking gain {gain_db} out of range").into());
+                    }
+                    Coefficients::peaking(RATE, freq, q()?, gain_db)
+                }
                 "Allpass" => Coefficients::allpass(RATE, freq, q()?),
                 "Highpass" => Coefficients::pass(Pass::High, RATE, freq, q()?),
                 "Lowpass" => Coefficients::pass(Pass::Low, RATE, freq, q()?),
@@ -166,9 +186,13 @@ fn filter(spec: &Value, folder: &Path) -> Result<Filter> {
                 "LinkwitzRileyLowpass" => (Family::LinkwitzRiley, Pass::Low),
                 other => return Err(format!("unsupported BiquadCombo type {other}").into()),
             };
+            let freq = number(p, "freq")?;
+            if !(freq > 0.0 && freq < RATE / 2.0) {
+                return Err(format!("BiquadCombo freq {freq} out of range").into());
+            }
             let order = count(&p["order"])?;
             Filter::Biquads(
-                combo(family, pass, RATE, number(p, "freq")?, order).ok_or_else(|| format!("BiquadCombo order {order}"))?,
+                combo(family, pass, RATE, freq, order).ok_or_else(|| format!("BiquadCombo order {order}"))?,
             )
         }
         "Conv" => {
@@ -187,7 +211,10 @@ fn filter(spec: &Value, folder: &Path) -> Result<Filter> {
                 None | Some("ms") => delay / 1000.0 * RATE,
                 Some(other) => return Err(format!("delay unit {other}").into()),
             };
-            Filter::Delay(samples.round().max(0.0) as usize)
+            if !(0.0..=MAX_DELAY_SAMPLES).contains(&samples) {
+                return Err(format!("delay {delay} out of range").into());
+            }
+            Filter::Delay(samples.round() as usize)
         }
         "Gain" => Filter::Gain(gain(p)?),
         other => return Err(format!("unsupported filter type {other}").into()),
@@ -506,5 +533,21 @@ pipeline:
         let text = SWAP.replace("IN", "3").replace("BYPASS", "");
         let error = Pipeline::new(&parse(&text, Path::new(".")).unwrap(), 1).err().unwrap().to_string();
         assert!(error.contains("takes 3 channels"), "{error}");
+    }
+
+    #[test]
+    fn refuses_invalid_filter_parameters() {
+        for line in [
+            r#"  x: {"type": "Biquad", "parameters": {"type": "Peaking", "freq": 0, "q": 1, "gain": 3}}"#,
+            r#"  x: {"type": "Biquad", "parameters": {"type": "Peaking", "freq": 24000, "q": 1, "gain": 3}}"#,
+            r#"  x: {"type": "Biquad", "parameters": {"type": "Allpass", "freq": 1000, "q": 0}}"#,
+            r#"  x: {"type": "BiquadCombo", "parameters": {"type": "LinkwitzRileyLowpass", "freq": 25000, "order": 4}}"#,
+            r#"  x: {"type": "Delay", "parameters": {"delay": -1, "unit": "ms"}}"#,
+            r#"  x: {"type": "Delay", "parameters": {"delay": 999999999, "unit": "samples"}}"#,
+            r#"  x: {"type": "Gain", "parameters": {"gain": 10000}}"#,
+        ] {
+            let text = format!("devices:\n  samplerate: 48000\n  capture: {{\"channels\": 2}}\nfilters:\n{line}\n");
+            assert!(parse(&text, Path::new(".")).is_err(), "{line}");
+        }
     }
 }

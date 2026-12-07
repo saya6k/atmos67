@@ -80,8 +80,15 @@ fn now() -> f64 {
 }
 
 pub(crate) fn ask(socket: &mut UnixStream, message: &[u8]) -> Result<String> {
-    socket.write_all(message)?;
     let mut answer = String::new();
+    if let Err(write_err) = socket.write_all(message) {
+        let _ = socket.set_read_timeout(Some(Duration::from_millis(200)));
+        if BufReader::new(&*socket).read_line(&mut answer).is_ok_and(|n| n > 0) {
+            let answer = answer.trim_end();
+            return Err(format!("sender: {answer}").into());
+        }
+        return Err(write_err.into());
+    }
     BufReader::new(socket).read_line(&mut answer)?;
     let answer = answer.trim_end();
     Ok(answer.strip_prefix("ok").ok_or_else(|| format!("sender: {answer}"))?.trim().to_string())

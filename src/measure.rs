@@ -9,12 +9,13 @@
 //! reports an overrun, samples are missing and every later sweep would seem
 //! to arrive early, so the recording is rejected as having a gap.
 
-use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use secs_audio::{
     AudioBackend, AudioError, CancelToken, CaptureRead, Direction, Endpoint, InputSession, OutputSession,
@@ -108,6 +109,7 @@ impl AudioBackend for Backend {
             stdout: None,
             overrun: Overruns::default(),
             pending: Vec::new(),
+            read_buf: Vec::new(),
         }))
     }
 }
@@ -181,19 +183,54 @@ impl OutputSession for Output {
         if cancel.is_cancelled() {
             return Err(AudioError::Cancelled);
         }
-        let frames = interleaved.len() / usize::from(self.channels);
+        let channels = usize::from(self.channels);
+        let frames = interleaved.len() / channels;
         let socket = UnixStream::connect(&self.control)
             .map_err(|e| backend_error(format!("sender control {}: {e}", self.control.display())))?;
         // Streamed, not copied whole: the signal can be minutes long.
-        let mut writer = BufWriter::new(&socket);
-        writer.write_all(format!("play {} {frames}\n", self.channels).as_bytes()).map_err(backend_error)?;
-        for sample in &interleaved[..frames * usize::from(self.channels)] {
-            writer.write_all(&sample.to_le_bytes()).map_err(backend_error)?;
+        let write_result: std::io::Result<()> = (|| {
+            let mut writer = BufWriter::new(&socket);
+            writer.write_all(format!("play {} {frames}\n", self.channels).as_bytes())?;
+            for chunk in interleaved[..frames * channels].chunks(48 * channels) {
+                if cancel.is_cancelled() {
+                    return Err(std::io::Error::new(ErrorKind::Interrupted, "cancelled"));
+                }
+                for sample in chunk {
+                    writer.write_all(&sample.to_le_bytes())?;
+                }
+            }
+            writer.flush()
+        })();
+        if let Err(err) = write_result {
+            if cancel.is_cancelled() {
+                return Err(AudioError::Cancelled);
+            }
+            // If the sender rejected the header and closed the socket, read its
+            // explanation before surfacing BrokenPipe.
+            let _ = socket.set_read_timeout(Some(Duration::from_millis(200)));
+            let mut reply = String::new();
+            if BufReader::new(&socket).read_line(&mut reply).is_ok_and(|n| n > 0) {
+                return Err(backend_error(format!("sender: {}", reply.trim_end())));
+            }
+            return Err(backend_error(err));
         }
-        writer.flush().map_err(backend_error)?;
-        drop(writer);
+        // Poll the read so cancellation does not block for a multi-minute sweep.
+        socket.set_read_timeout(Some(Duration::from_millis(100))).map_err(backend_error)?;
+        let mut reader = BufReader::new(&socket);
         let mut reply = String::new();
-        BufReader::new(socket).read_line(&mut reply).map_err(backend_error)?;
+        loop {
+            match reader.read_line(&mut reply) {
+                Ok(0) => break,
+                Ok(_) if reply.ends_with('\n') => break,
+                Ok(_) => {}
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    if cancel.is_cancelled() {
+                        return Err(AudioError::Cancelled);
+                    }
+                }
+                Err(e) => return Err(backend_error(e)),
+            }
+        }
         if !reply.starts_with("ok") {
             return Err(backend_error(format!("sender: {}", reply.trim_end())));
         }
@@ -215,6 +252,7 @@ struct Input {
     overrun: Overruns,
     /// Bytes read but not yet handed out.
     pending: Vec<u8>,
+    read_buf: Vec<u8>,
 }
 
 impl InputSession for Input {
@@ -254,12 +292,15 @@ impl InputSession for Input {
         let frame = 4 * self.channels;
         let want = dst.len() / self.channels * frame;
         while self.pending.len() < frame.min(want) {
-            let mut chunk = vec![0u8; want - self.pending.len()];
-            let n = stdout.read(&mut chunk).map_err(backend_error)?;
+            let need = want - self.pending.len();
+            if self.read_buf.len() < need {
+                self.read_buf.resize(need, 0);
+            }
+            let n = stdout.read(&mut self.read_buf[..need]).map_err(backend_error)?;
             if n == 0 {
                 return Err(backend_error("the microphone stopped"));
             }
-            self.pending.extend_from_slice(&chunk[..n]);
+            self.pending.extend_from_slice(&self.read_buf[..n]);
         }
         let frames = (self.pending.len() / frame).min(dst.len() / self.channels);
         for (sample, bytes) in dst.iter_mut().zip(self.pending[..frames * frame].as_chunks::<4>().0) {
@@ -400,5 +441,61 @@ mod tests {
         assert!(backend.open_output(&out, spec(44_100, 2), ShareMode::SharedAutoConvert).is_err());
         assert!(backend.open_output(&out, spec(48_000, 4), ShareMode::SharedAutoConvert).is_err());
         assert!(backend.open_output(&out, spec(48_000, 3), ShareMode::SharedAutoConvert).is_ok());
+    }
+
+    #[test]
+    fn surfaces_the_senders_rejection_instead_of_broken_pipe() {
+        let path = std::env::temp_dir().join(format!("atmos67-measure-reject-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(socket.try_clone().unwrap());
+            let mut header = String::new();
+            reader.read_line(&mut header).unwrap();
+            // Reject right away without reading the payload, as the sender does.
+            socket.write_all(b"error: 3 channels given, 4 sent\n").unwrap();
+        });
+        let backend = backend(path.clone(), Vec::new());
+        let spec = StreamSpec { sample_rate: 48_000, channels: 3 };
+        let mut output = backend.open_output(&endpoint(&backend, OUTPUT_ID), spec, ShareMode::SharedAutoConvert).unwrap();
+        // Large enough to overflow the Unix socket send buffer and trigger BrokenPipe.
+        let big = vec![0.0f32; 3 * 200_000];
+        let err = output.play_to_completion(&big, &CancelToken::new()).unwrap_err();
+        server.join().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(err.to_string().contains("3 channels given, 4 sent"), "{err}");
+    }
+
+    #[test]
+    fn cancels_while_waiting_for_playback_to_finish() {
+        let path = std::env::temp_dir().join(format!("atmos67-measure-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut header = String::new();
+            reader.read_line(&mut header).unwrap();
+            let mut data = vec![0u8; 2 * 3 * 4];
+            reader.read_exact(&mut data).unwrap();
+            // Hold the connection open until the test ends.
+            let _ = done_rx.recv();
+        });
+        let backend = backend(path.clone(), Vec::new());
+        let spec = StreamSpec { sample_rate: 48_000, channels: 3 };
+        let mut output = backend.open_output(&endpoint(&backend, OUTPUT_ID), spec, ShareMode::SharedAutoConvert).unwrap();
+        let cancel = CancelToken::new();
+        let trigger = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            trigger.cancel();
+        });
+        let err = output.play_to_completion(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &cancel).unwrap_err();
+        let _ = done_tx.send(());
+        server.join().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches!(err, AudioError::Cancelled), "{err:?}");
     }
 }

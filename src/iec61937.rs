@@ -41,7 +41,8 @@ impl Depacketizer {
                 self.pos += 2;
                 continue;
             }
-            let data_type = rest[4] & 0x7F;
+            // IEC 61937-1: Pc bits 0-4 are the data type; 5-6 are reserved, 7 is error.
+            let data_type = rest[4] & 0x1F;
             let pd = usize::from(u16::from_le_bytes([rest[6], rest[7]]));
             // Pd counts bytes for E-AC-3, MAT and DTS-HD, bits for the older types.
             let len = if matches!(data_type, DATA_TYPE_EAC3 | DATA_TYPE_MAT | DATA_TYPE_DTS_HD) {
@@ -180,6 +181,14 @@ mod tests {
         let mut d = Depacketizer::default();
         d.feed(&burst(0x01, 32, &[9, 8, 7, 6]));
         assert_eq!(collect(&mut d), [(0x01, vec![9, 8, 7, 6])]);
+    }
+
+    #[test]
+    fn data_type_uses_low_five_bits_of_pc() {
+        let mut d = Depacketizer::default();
+        // Reserved bits 5-6 and error bit 7 set on an E-AC-3 (0x15) preamble.
+        d.feed(&burst(0xE0 | DATA_TYPE_EAC3, 4, &[1, 2, 3, 4]));
+        assert_eq!(collect(&mut d), [(DATA_TYPE_EAC3, vec![1, 2, 3, 4])]);
     }
 
     #[test]

@@ -28,6 +28,8 @@ pub struct Design {
     pub latency_ms: f64,
     /// Frames waiting for a whole block, one buffer per pipeline input.
     pending: Vec<Vec<f64>>,
+    /// Reusable block buffers handed to the pipeline, avoiding per-block allocation.
+    work: Vec<Vec<f64>>,
 }
 
 /// The correcting configuration of the export in `folder`, described by
@@ -55,6 +57,9 @@ impl Design {
                 .map_err(|_| format!("secs-design.json has no list of roles `{key}`").into())
         };
         let (inputs, outputs) = (names("inputs")?, names("outputs")?);
+        if outputs.is_empty() {
+            return Err("design has no outputs".into());
+        }
 
         let config = Config::load(&config_path(folder, &manifest)?)?;
         let pipeline = Pipeline::new(&config, BLOCK)?;
@@ -80,6 +85,7 @@ impl Design {
             outputs,
             latency_ms,
             pending: vec![Vec::with_capacity(BLOCK); inputs.len()],
+            work: vec![Vec::with_capacity(BLOCK); inputs.len()],
             routing,
         })
     }
@@ -92,11 +98,16 @@ impl Design {
                 buffer.push(f64::from(frame[channel]));
             }
             if self.pending[0].len() == BLOCK {
-                let mut channels: Vec<Vec<f64>> =
-                    self.pending.iter_mut().map(|b| std::mem::replace(b, Vec::with_capacity(BLOCK))).collect();
-                self.pipeline.process(&mut channels);
+                self.work.resize_with(self.pending.len(), || Vec::with_capacity(BLOCK));
+                self.work.truncate(self.pending.len());
+                for (dst, src) in self.work.iter_mut().zip(&mut self.pending) {
+                    dst.clear();
+                    dst.extend_from_slice(src);
+                    src.clear();
+                }
+                self.pipeline.process(&mut self.work);
                 for n in 0..BLOCK {
-                    out.extend(channels.iter().map(|channel| channel[n] as f32));
+                    out.extend(self.work.iter().map(|channel| channel[n] as f32));
                 }
             }
         }
@@ -117,6 +128,24 @@ mod tests {
         let manifest = serde_json::json!({ "bypass_config": "configs/room_bypass.yml" });
         assert_eq!(config_path(&folder, &manifest).unwrap(), folder.join("configs/room.yml"));
         assert!(config_path(&folder, &serde_json::json!({})).is_err());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn refuses_a_design_with_no_outputs() {
+        let folder = std::env::temp_dir().join(format!("atmos67-empty-out-{}", std::process::id()));
+        fs::create_dir_all(folder.join("configs")).unwrap();
+        fs::write(
+            folder.join("secs-design.json"),
+            r#"{"inputs": ["LFE"], "outputs": []}"#,
+        )
+        .unwrap();
+        fs::write(
+            folder.join("configs/design.yml"),
+            "devices:\n  samplerate: 48000\n  capture: {\"channels\": 1}\nfilters:\nmixers:\n  drop: {\"channels\": {\"in\": 1, \"out\": 0}, \"mapping\": []}\npipeline:\n  - {\"type\": \"Mixer\", \"name\": \"drop\"}\n",
+        )
+        .unwrap();
+        assert!(Design::load(&folder, &["LFE".to_string()]).is_err());
         fs::remove_dir_all(folder).unwrap();
     }
 }

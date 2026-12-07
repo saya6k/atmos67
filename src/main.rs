@@ -153,11 +153,56 @@ fn run() -> Result<(), Box<dyn Error>> {
     let speakers = speakers.ok_or(USAGE)?;
     // Bitstreams come as 16-bit samples; other formats carry stereo PCM only.
     let pcm_only = input_format != pcm::Format::S16;
-    if !matches!(input_channels, 2 | 8) || pcm_only && input_channels != 2 || input_rate == 0
+    let modes = usize::from(print_sources) + usize::from(send) + usize::from(dsp_only) + usize::from(write_design.is_some());
+    if modes > 1
+        || (dsp.is_some() && !send && !dsp_only)
+        || (base.is_some() && write_design.is_none())
+        || !matches!(input_channels, 2 | 8)
+        || pcm_only && input_channels != 2
+        || input_rate == 0
         || send && send_config.gmid.is_empty()
         || !send::is_level(send_config.volume_db)
     {
         return Err(USAGE.into());
+    }
+    let labels = speakers.channel_labels().to_vec();
+    if print_sources {
+        print!("{}", aes67::status_json(labels.len()));
+        return Ok(());
+    }
+    if let Some(folder) = write_design {
+        dsp::manual::write(&folder, &labels, base.as_deref(), &manual)?;
+        return Ok(());
+    }
+    if dsp_only {
+        let folder = dsp.ok_or(USAGE)?;
+        let mut design = dsp::design::Design::load(&folder, &labels)
+            .map_err(|e| format!("{}: {e}", folder.display()))?;
+        let (mut stdin, mut stdout) = (io::stdin().lock(), io::stdout().lock());
+        let mut bytes = vec![0u8; 4 * labels.len() * dsp::design::BLOCK];
+        let mut corrected = Vec::new();
+        while stdin.read_exact(&mut bytes).is_ok() {
+            let frames: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+            corrected.clear();
+            design.push(&frames, &mut corrected);
+            let out: Vec<u8> = corrected.iter().flat_map(|s| s.to_le_bytes()).collect();
+            stdout.write_all(&out)?;
+        }
+        return Ok(());
+    }
+    if send {
+        let design = match dsp {
+            Some(folder) => Some(
+                dsp::design::Design::load(&folder, &labels)
+                    .map_err(|e| format!("{}: {e}", folder.display()))?,
+            ),
+            None => None,
+        };
+        if let Some(design) = &design {
+            eprintln!("atmos67: correcting with {} channels out [{}]", design.outputs.len(), design.outputs.join(" "));
+        }
+        let names = design.as_ref().map_or_else(|| labels.clone(), |d| d.outputs.clone());
+        return send::run(labels.len(), &names, &send_config, design);
     }
     let layout = Layout::from_openjoc(&speakers)?;
     let panner = Panner::new(&layout);
@@ -173,44 +218,6 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut dts = None;
     let mut dts_x_reported = false;
     let mut truehd = TrueHd::default();
-    if print_sources {
-        print!("{}", aes67::status_json(info.channel_count));
-        return Ok(());
-    }
-    if let Some(folder) = write_design {
-        dsp::manual::write(&folder, &info.channel_labels, base.as_deref(), &manual)?;
-        return Ok(());
-    }
-    if dsp_only {
-        let folder = dsp.ok_or(USAGE)?;
-        let mut design = dsp::design::Design::load(&folder, &info.channel_labels)
-            .map_err(|e| format!("{}: {e}", folder.display()))?;
-        let (mut stdin, mut stdout) = (io::stdin().lock(), io::stdout().lock());
-        let mut bytes = vec![0u8; 4 * info.channel_count * dsp::design::BLOCK];
-        let mut corrected = Vec::new();
-        while stdin.read_exact(&mut bytes).is_ok() {
-            let frames: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
-            corrected.clear();
-            design.push(&frames, &mut corrected);
-            let out: Vec<u8> = corrected.iter().flat_map(|s| s.to_le_bytes()).collect();
-            stdout.write_all(&out)?;
-        }
-        return Ok(());
-    }
-    if send {
-        let design = match dsp {
-            Some(folder) => Some(
-                dsp::design::Design::load(&folder, &info.channel_labels)
-                    .map_err(|e| format!("{}: {e}", folder.display()))?,
-            ),
-            None => None,
-        };
-        if let Some(design) = &design {
-            eprintln!("atmos67: correcting with {} channels out [{}]", design.outputs.len(), design.outputs.join(" "));
-        }
-        let names = design.as_ref().map_or_else(|| info.channel_labels.clone(), |d| d.outputs.clone());
-        return send::run(info.channel_count, &names, &send_config, design);
-    }
     eprintln!(
         "atmos67: output {} channels [{}{}], FLOAT32LE",
         info.channel_count + usize::from(send_config.pcm_channel),
@@ -224,6 +231,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         channels: info.channel_count,
         pcm_channel: send_config.pcm_channel,
         frames: 0,
+        buf: Vec::new(),
     };
     let mut capture = Capture::new(input_channels, input_rate);
     // Plain PCM in stereo capture: told from bitstream in 16-bit capture, all
@@ -312,7 +320,15 @@ fn run() -> Result<(), Box<dyn Error>> {
                 dts_x_reported = true;
             }
             match result {
-                Ok(()) => last_burst_at = Some(input_bytes),
+                Ok(()) => {
+                    if pcm_reported {
+                        pcm_reported = false;
+                        if let Some(stereo) = &mut stereo {
+                            let _ = stereo.reset();
+                        }
+                    }
+                    last_burst_at = Some(input_bytes);
+                }
                 // A damaged burst must not end a live stream: it is dropped.
                 Err(message) => {
                     if last_error.as_ref() != Some(&message) {
@@ -360,21 +376,27 @@ struct Output<W> {
     /// from the capture, which Kodi has already set the volume of, else 0.0.
     pcm_channel: bool,
     frames: u64,
+    buf: Vec<u8>,
 }
 
 impl<W: Write> Output<W> {
     fn write(&mut self, samples: &[f32], pcm: bool) -> io::Result<()> {
         if !samples.is_empty() {
             let mark = if pcm { 1.0f32 } else { 0.0 };
-            let bytes: Vec<u8> = if self.pcm_channel {
-                samples
-                    .chunks_exact(self.channels)
-                    .flat_map(|frame| frame.iter().chain([&mark]).flat_map(|s| s.to_le_bytes()))
-                    .collect()
+            self.buf.clear();
+            if self.pcm_channel {
+                for frame in samples.chunks_exact(self.channels) {
+                    for s in frame {
+                        self.buf.extend_from_slice(&s.to_le_bytes());
+                    }
+                    self.buf.extend_from_slice(&mark.to_le_bytes());
+                }
             } else {
-                samples.iter().flat_map(|s| s.to_le_bytes()).collect()
-            };
-            self.out.write_all(&bytes)?;
+                for s in samples {
+                    self.buf.extend_from_slice(&s.to_le_bytes());
+                }
+            }
+            self.out.write_all(&self.buf)?;
             self.out.flush()?;
             self.frames += (samples.len() / self.channels) as u64;
         }
@@ -384,7 +406,10 @@ impl<W: Write> Output<W> {
     fn write_silence(&mut self, frames: u64) -> io::Result<()> {
         if frames > 0 {
             let channels = self.channels + usize::from(self.pcm_channel);
-            self.out.write_all(&vec![0u8; frames as usize * channels * 4])?;
+            let len = frames as usize * channels * 4;
+            self.buf.clear();
+            self.buf.resize(len, 0);
+            self.out.write_all(&self.buf)?;
             self.out.flush()?;
             self.frames += frames;
         }

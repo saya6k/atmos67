@@ -187,6 +187,9 @@ pub fn finish(options: &Options, out: &Path) -> Result<()> {
     let engine = open(options)?;
     progress("designing", "");
     job(&engine, Request::Calibrate(CalibrateParams::default()))?;
+    // Save the computed calibration before exporting so an export error does
+    // not lose minutes of work.
+    call(&engine, Request::ProjectSave(ProjectSaveParams::default()))?;
     progress("exporting", &out.display().to_string());
     job(
         &engine,
