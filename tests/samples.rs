@@ -133,21 +133,33 @@ fn dts_hd_high_resolution_7_1_matches_ffmpeg() {
 
 #[test]
 #[ignore]
-fn dts_x_plays_what_libavcodec_decodes() {
+fn dts_x_decodes_heights_via_dca() {
     let Some(path) = sample("DTS-X 7.1.4.mkv") else { return };
-    // An FFmpeg with upstream's DTS:X height decoder (1191609d38) gives 7.1.4;
-    // one without it gives the 7.1 bed. atmos67 links the same libavcodec.
+    // `dca` decodes standard DTS:X 7.1.4 heights regardless of whether the
+    // system FFmpeg carries the upstream height patch.
     let probe = Command::new("ffprobe")
         .args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=channel_layout", "-of", "csv=p=0"])
         .arg(&path)
         .output()
         .expect("ffprobe runs");
-    let heights = String::from_utf8_lossy(&probe.stdout).trim() == "7.1.4";
-    eprintln!("DTS-X 7.1.4.mkv: FFmpeg decodes the heights: {heights}");
-    let (layout, channels) = if heights { ("7.1.4", 12) } else { ("7.1", 8) };
-    let log = assert_matches_ffmpeg("DTS-X 7.1.4.mkv", layout, channels, &DTS_HD, &EIGHT_CHANNELS);
-    let warnings = log.matches("DTS:X objects are not rendered").count();
-    assert_eq!(warnings, usize::from(!heights), "{log}");
+    let ffmpeg_has_heights = String::from_utf8_lossy(&probe.stdout).trim() == "7.1.4";
+    eprintln!("DTS-X 7.1.4.mkv: system FFmpeg decodes heights: {ffmpeg_has_heights}");
+    if ffmpeg_has_heights {
+        let log = assert_matches_ffmpeg("DTS-X 7.1.4.mkv", "7.1.4", 12, &DTS_HD, &EIGHT_CHANNELS);
+        assert_eq!(log.matches("DTS:X objects are not rendered").count(), 0, "{log}");
+    } else {
+        let spdif = ffmpeg(&path, "0:a:0", &[&["-c", "copy"], &DTS_HD[..], &["-f", "spdif"]].concat());
+        let captured = spdif.len() / (8 * 2) * 48_000 / 192_000;
+        let (samples, log) = atmos67(&[&["--layout", "7.1.4"], &EIGHT_CHANNELS[..]].concat(), spdif);
+        let frames = samples.len() / 12;
+        assert!(frames.abs_diff(captured) <= 2 * 1536 + 1024, "output length {frames} vs {captured}\n{log}");
+        assert!(samples.iter().all(|s| s.is_finite()), "non-finite samples\n{log}");
+        let rms = rms_per_channel(&samples, 12);
+        eprintln!("DTS-X 7.1.4.mkv RMS (dB): {:?}", rms.iter().map(|r| format!("{:.1}", db(*r))).collect::<Vec<_>>());
+        assert!(rms[..8].iter().all(|r| *r > 1e-4 && *r < 1.0), "bed channels out of range: {rms:?}\n{log}");
+        assert!(rms[8..12].iter().all(|r| *r > 1e-4 && *r < 1.0), "height channels out of range: {rms:?}\n{log}");
+        assert_eq!(log.matches("DTS:X objects are not rendered").count(), 0, "{log}");
+    }
 }
 
 #[test]

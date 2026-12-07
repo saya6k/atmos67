@@ -84,7 +84,7 @@ fn silence_fills_the_gap_after_bursts_stop() {
     let samples = run(&["--layout", "5.1"], &input);
     // Output follows the input clock (6 access units + 8,000 frames), within
     // the allowed lag; the decoder is flushed before the silence, not at the
-    // end. The silence after the bursts plays as PCM once it has lasted 50 ms.
+    // end. The silence after the bursts plays as PCM once it has lasted 100 ms.
     let frames = 6 * 1536 + 8_000;
     assert!(((frames - MAX_LAG_FRAMES) * 6..=frames * 6).contains(&samples.len()), "{} frames", samples.len() / 6);
     let decoded = (6 * 1536 + DRAIN_TAIL_FRAMES) * 6;
@@ -250,7 +250,7 @@ fn the_pcm_channel_marks_the_pcm_frames_alone() {
     // PCM at the start and the end, the AC-3 tones between are not.
     assert!(frames[4_800..19_000].iter().all(|f| f[6] == 1.0));
     assert!(frames[19_200 + 4_800..19_200 + 14_400].iter().all(|f| f[6] == 0.0));
-    // The PCM at the end is shorter: the 50 ms after the bitstream is dropped.
+    // The PCM at the end is shorter: the 100 ms after the bitstream is dropped.
     assert!(frames[frames.len() - 6_000..].iter().all(|f| f[6] == 1.0));
 }
 

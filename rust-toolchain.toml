@@ -1,5 +1,4 @@
 [toolchain]
-# The SECS 2R crates need Rust 1.99 or later. truehd builds with it only
-# unoptimized (Cargo.toml).
+# The SECS 2R crates need Rust 1.99 or later.
 channel = "1.100.0"
 components = ["clippy"]
