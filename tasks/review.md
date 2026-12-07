@@ -126,8 +126,8 @@
 | `latency.rs` `arrival`: 상관 피크를 양수 쪽에서만 찾아, 수신기나 앰프가 극성을 뒤집으면 지연을 잘못 쟀다. | 크기로 찾는다. |
 | `main.rs` `--volume`이 `inf`, `NaN`을 받았다(제어 소켓은 거부한다). | 사용법 오류로 끝낸다. |
 
-확인했지만 고치지 않은 것:
+남은 것(확인하지 못함):
 
-- 확인하지 못한 것: OpenJOC가 버스트를 거부할 때 잡고 있던 앞 유닛을 버리는지(`joc.rs`가 `drain()` 없이 `reset()`), 측정 끝 직전의 `arecord` overrun을 놓치는지(감시 스레드를 join하지 않음).
+- OpenJOC가 버스트를 거부할 때 잡고 있던 앞 유닛을 버리는지(`joc.rs`가 `drain()` 없이 `reset()`), 측정 끝 직전의 `arecord` overrun을 놓치는지(감시 스레드를 join하지 않음).
 
 검증(Mac의 docker(socktainer), `rust:alpine`, 디버그): 단위 84, `tests/e2e.rs` 16, `tests/send.rs` 7(세 번 반복) 통과. clippy(`-D warnings`) 경고 없음. socktainer에서는 `tests/send.rs`가 루프백 멀티캐스트 경로(`ip route add 224.0.0.0/4 dev lo`)를 두면 패킷을 하나도 받지 못하고, 경로를 두지 않으면(eth0의 멀티캐스트 루프) 통과했다. 컨테이너 메모리 기본 한도(1 GiB)로는 의존성 컴파일이 30분 넘게 스왑에 갇혀 `-m 6g`로 돌렸다. 샘플 시험, 보정 E2E, armv7은 돌리지 않았다.
