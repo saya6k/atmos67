@@ -18,7 +18,7 @@ arecord ─> atmos67 ─> CamillaDSP ─> RAVENNA ALSA 장치 ─> AES67 (RTP)
 
 | 포맷 | 상태 | 디코더 |
 |---|---|---|
-| E-AC-3 JOC (Dolby Digital Plus Atmos) | 객체 렌더 | [OpenJOC](https://github.com/chyinan/OpenJOC) |
+| E-AC-3 JOC (Dolby Digital Plus Atmos) | 객체 렌더 | [OpenJOC](https://github.com/chyinan/OpenJOC)(Vero V용으로 빠르게 고친 판, [`vendor/`](vendor/README.md)) |
 | E-AC-3 (Atmos 아님), OpenJOC가 거부한 Atmos 스트림 | 채널 베드 | FFmpeg |
 | AC-3 | 채널 베드 | FFmpeg |
 | TrueHD Atmos | 객체 렌더 | [truehd](https://github.com/truehdd/truehdd) + 자체 렌더러 |
@@ -263,7 +263,7 @@ docker run --rm -v "$PWD":/work -v ~/Projects/atmos67:/atmos67:ro -w /work atmos
   - 업믹스 지연 21.3 ms: "스테레오 업믹스"가 켜져 있고, 재생 중인 오디오가 2채널 이하이며 패스스루 포맷(AC-3, E-AC-3, DTS 계열, TrueHD)이 아닐 때만(Kodi가 PCM으로 내는 경우)
   - 수신기 지연: 보정 마법사가 마이크로 잽니다(`atmos67 calibrate latency`). 송출기에서 청취 위치까지의 시간이라 수신기, 앰프, 공기 중 전파가 모두 들어갑니다
   - 미세 조정
-- **라이선스.** atmos67은 GPL-3.0-only입니다(`LICENSE`). 바이너리에 FFmpeg(LGPL), `dca` 크레이트(LGPL-2.1-or-later, `LICENSES/dca-NOTICE.txt`), SECS 2R 크레이트(AGPL-3.0-only), SpatialAudioBridge에서 옮긴 코드(Apache-2.0, `LICENSES/SpatialAudioBridge-Apache-2.0.txt`), `netaudio-core`(Unlicense)가 들어 있습니다. GPLv3 13조에 따라 함께 배포할 수 있지만, 배포할 때는 각 고지·조건도 따라야 하고 결합물 가운데 SECS 부분에는 AGPL이 적용됩니다.
+- **라이선스.** atmos67은 GPL-3.0-only입니다(`LICENSE`). 바이너리에 FFmpeg(LGPL), `dca` 크레이트(LGPL-2.1-or-later, `LICENSES/dca-NOTICE.txt`), SECS 2R 크레이트(AGPL-3.0-only), SpatialAudioBridge에서 옮긴 코드(Apache-2.0, `LICENSES/SpatialAudioBridge-Apache-2.0.txt`), OpenJOC(Apache-2.0, 이 가운데 고친 크레이트 4개는 `vendor/`에 소스가 있음), `netaudio-core`(Unlicense)가 들어 있습니다. GPLv3 13조에 따라 함께 배포할 수 있지만, 배포할 때는 각 고지·조건도 따라야 하고 결합물 가운데 SECS 부분에는 AGPL이 적용됩니다.
 
 ### 확인한 것과 확인하지 못한 것
 
@@ -361,11 +361,12 @@ Vero V 실기에서 패키지 바이너리(armhf, `9ea1540`)로 실제 샘플을
 | DTS:X 7.1.4 (`dca`, 약 42초) | 5.3초 | 약 8배 |
 | TrueHD 7.1 | 17.0초 | 약 3.5배 |
 | TrueHD Atmos 7.1.4 (천장 구간) | 32.6초 | 약 1.8배 |
-| **E-AC-3 JOC 5.1.2** | **91초** | **약 0.66배** |
-| **E-AC-3 JOC 7.1.4 (천장 구간)** | **111초** | **약 0.54배** |
+| E-AC-3 JOC 5.1.2 | 37.7초 (OpenJOC 그대로는 91초) | 약 1.6배 (0.66배) |
+| E-AC-3 JOC 7.1.4 (천장 구간) | 45.9초 (OpenJOC 그대로는 111초) | 약 1.3배 (0.54배) |
 
-- **E-AC-3 JOC(Dolby Digital Plus Atmos)는 Vero V에서 실시간을 따라가지 못합니다.** Kodi로 틀면 디코더가 실시간의 약 0.63배로만 입력을 읽어 루프백이 계속 언더런되고 소리가 3분의 1쯤 빠졌습니다. 그래서 OpenJOC가 2초 동안 실시간의 0.9배보다 오래 걸리면 그 스트림을 채널 베드(FFmpeg, 위 E-AC-3 7.1 줄의 속도)로 바꿔 재생하고 `Atmos decoding of this E-AC-3 stream takes N times real time; playing its channel bed`를 남깁니다. 천장 객체는 잃지만 끊기지 않습니다. 판정하는 동안 밀린 입력을 베드로 따라잡으면서 송출기가 앞선 만큼을 버리므로(`input ran N ms ahead; dropped it`, 실기에서 28·100·37 ms) 재생 시작 2~3초쯤에 한 번 짧게 건너뜁니다. 그 뒤 디코더는 실시간으로 입력을 읽고 한 코어의 25~35 %를 씁니다(2026-12-11 Kodi 재생). 디코더는 Kodi가 장치를 열 때마다 새로 뜨므로 다음 재생에서 다시 판정합니다. 오프라인으로 파일을 처리할 때도 같은 판정이 적용됩니다.
-- 실기 프로파일(`perf`, JOC 5.1.2 20초)에서 시간의 38 %가 OpenJOC의 QMF(`ReferenceQmf64F64`의 합성 24 %, 분석 14 %)로, FFT 없이 64×128 복소 행렬곱을 f64로 직접 계산하는 기준 구현입니다. 그 밖에 객체 렌더 좌표 11 %, IMDCT 9 %입니다.
+- **E-AC-3 JOC는 atmos67이 고친 OpenJOC([`vendor/`](vendor/README.md))로 실시간을 따라갑니다(2026-12-11).** 위 두 줄은 그 바이너리(이 브랜치, armhf)로 잰 값이고 괄호 안은 crates.io의 OpenJOC 0.21.1 그대로입니다. Kodi로 두 Atmos 파일(5.1.2, 5.1 베드의 7.1.4 마스터)을 40초씩 틀었을 때 디코더가 실시간으로 입력을 읽었고, 베드로 내려가지 않았고(천장 채널 −34~−39 dBFS, RTP 순번 빠짐 0), 디코더는 여러 스레드를 합쳐 한 코어의 92~104 %를 썼습니다.
+- OpenJOC 그대로는 Kodi에서 디코더가 실시간의 약 0.63배로만 입력을 읽어 루프백이 계속 언더런되고 소리가 3분의 1쯤 빠졌습니다. 그래서 OpenJOC가 2초 동안 실시간의 0.9배보다 오래 걸리면 그 스트림을 채널 베드(FFmpeg, 위 E-AC-3 7.1 줄의 속도)로 바꿔 재생하고 `Atmos decoding of this E-AC-3 stream takes N times real time; playing its channel bed`를 남깁니다. 고친 OpenJOC로는 이 전환이 일어나지 않았지만, 다른 프로그램이 CPU를 많이 쓸 때를 위해 그대로 둡니다. 전환될 때는 판정하는 동안 밀린 입력을 베드로 따라잡으면서 송출기가 앞선 만큼을 버리므로(`input ran N ms ahead; dropped it`, 실기에서 28·100·37 ms) 재생 시작 2~3초쯤에 한 번 짧게 건너뛰고, 그 뒤 디코더는 한 코어의 25~35 %를 씁니다. 디코더는 Kodi가 장치를 열 때마다 새로 뜨므로 다음 재생에서 다시 판정합니다. 오프라인으로 파일을 처리할 때도 같은 판정이 적용됩니다.
+- OpenJOC 그대로의 실기 프로파일(`perf`, JOC 5.1.2 20초)에서는 시간의 38 %가 QMF(`ReferenceQmf64F64`의 합성 24 %, 분석 14 %, FFT 없이 64×128 복소 행렬곱을 f64로 직접 계산), 객체 렌더 좌표가 11 %, IMDCT가 9 %였습니다. 고친 내용은 [`vendor/README.md`](vendor/README.md)에 있습니다. 출력은 OpenJOC 그대로와 비트 단위로 같지 않지만(FFT의 반올림), M1 컨테이너에서 두 JOC 입력을 처리했을 때 32비트 출력 3,456만 샘플 중 329개와 87개만 달랐고 가장 큰 차이는 1.9×10⁻⁹, 채널 레벨은 0.01 dB까지 같았습니다(2026-12-11).
 - 정적 aarch64 바이너리도 빠르지 않았습니다(위 "64비트 바이너리").
 - TrueHD Atmos는 실시간의 약 1.8배로 따라가지만, Kodi 재생 중 디코더가 한 코어의 약 75 %를 썼습니다(옛 패키지). 여유가 크지 않습니다.
 
@@ -418,7 +419,7 @@ head -c $((60 * 48000 * 12 * 4)) /dev/zero | time atmos67 --layout 7.1.4 --dsp /
 - SECS 2R 보정은 채널 수와 FIR 길이에 비례합니다. 위 "보정 DSP"의 12채널 2048탭이 6.6초이므로 채널당 약 0.55초입니다.
 - 송출량은 8채널 스트림 하나가 초당 1000패킷, 약 10 Mbit/s입니다. 48채널이어도 6개 스트림 60 Mbit/s라 기가비트 이더넷에는 여유가 큽니다.
 
-그래서 Vero V에서 스피커를 몇 대까지 쓸 수 있는지는 채널 수보다 포맷이 정합니다. 가장 느린 E-AC-3 JOC(OpenJOC)는 Vero V의 한 코어에서 실시간을 따라가지 못합니다(위 "Vero V", 2026-12-11). 스피커를 줄여도 풀리지 않습니다.
+그래서 Vero V에서 스피커를 몇 대까지 쓸 수 있는지는 채널 수보다 포맷이 정합니다. 가장 느린 E-AC-3 JOC는 고친 OpenJOC로 코어 4개를 나눠 써서 실시간의 1.3배 이상으로 돕니다(위 "Vero V", 2026-12-11, 7.1.4). OpenJOC 그대로는 스피커를 줄여도 실시간을 따라가지 못했습니다.
 
 ## 제약
 
