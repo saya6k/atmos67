@@ -1125,11 +1125,11 @@ checksum = "ffb9173c71263da2bb6851474f9cf149da4aada584e0f6e117177c16ffc37252"
 [[package]]
 name = "openjoc-eac3"
 version = "0.21.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "45e043d2db34bded2da01985ed26253dc6488bfc2f77dc3ee9e8481e851a4923"
 dependencies = [
+ "num-complex",
  "openjoc-bitio",
  "openjoc-emdf",
+ "rustfft",
  "serde",
 ]
 
@@ -1145,8 +1145,6 @@ dependencies = [
 [[package]]
 name = "openjoc-joc"
 version = "0.21.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c9d2c1a97a00bb464859b39009ab92127b29edea5d84294a7ae0950fcffb561a"
 dependencies = [
  "num-complex",
  "openjoc-bitio",
@@ -1168,10 +1166,9 @@ dependencies = [
 [[package]]
 name = "openjoc-qmf"
 version = "0.21.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ea8ac40d18abcdc365cb1acf5bfde942aa3f2e6cafffd2e456ea884a9e8b20ef"
 dependencies = [
  "num-complex",
+ "rustfft",
 ]
 
 [[package]]
@@ -1186,8 +1183,6 @@ dependencies = [
 [[package]]
 name = "openjoc-scene"
 version = "0.21.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f72e9ac69bea5554cebebb9ab8da5a4fe3d25761ebf6f718b636dcd8ea97047"
 dependencies = [
  "openjoc-joc",
  "openjoc-oamd",

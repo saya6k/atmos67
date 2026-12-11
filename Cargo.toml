@@ -29,3 +29,11 @@ secs-audio = "=0.26.0"
 netaudio-core = { git = "https://github.com/chris-ritsen/network-audio-controller", tag = "v0.6.1" }
 mdns-sd = "=0.21.5"
 socket2 = "0.6"
+
+# OpenJOC made faster for the Vero V, where E-AC-3 JOC is otherwise slower
+# than real time (vendor/README.md).
+[patch.crates-io]
+openjoc-qmf = { path = "vendor/openjoc-qmf" }
+openjoc-eac3 = { path = "vendor/openjoc-eac3" }
+openjoc-joc = { path = "vendor/openjoc-joc" }
+openjoc-scene = { path = "vendor/openjoc-scene" }
