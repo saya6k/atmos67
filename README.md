@@ -197,6 +197,24 @@ OSMC는 sudo의 `secure_path`를 끄므로 `sudo dpkg -i`는 `ldconfig`·`start-
 
 애드온 없이 쓰려면 `/etc/atmos67/atmos67.conf`를 고치고 `sudo systemctl restart atmos67`을 합니다.
 
+### 끄기와 제거
+
+AES67 수신기 없이 잠시 쓰지 않을 때는 Kodi의 오디오 출력을 원래 장치(HDMI 등)로 돌리고 서비스를 끕니다. 송출기는 재생하지 않는 동안에도 무음을 멀티캐스트합니다.
+
+```sh
+sudo systemctl disable --now atmos67 atmos67-ptp4l atmos67-phc2sys     # 다시 쓸 때는 enable --now
+```
+
+꺼 둔 서비스는 패키지를 다시 설치하거나 업그레이드해도 꺼진 채로 남습니다(`deb-systemd-helper`). 다만 애드온 설정을 바꾸면 애드온이 서비스를 다시 시작하므로 그때 켜집니다(부팅 때 자동 시작은 여전히 꺼져 있음).
+
+패키지를 지울 때도 먼저 Kodi의 오디오 출력을 다른 장치로 바꿉니다.
+
+- `sudo apt remove atmos67`은 서비스를 멈추고 바이너리, 서비스 파일, ALSA 장치 `hdmi_atmos67`을 지웁니다. 설정(`/etc/atmos67/`, `snd-aloop`을 올리는 `/etc/modules-load.d/atmos67.conf`와 옵션)은 남아서, 다시 설치하면 그 설정과 서비스를 켜 두었는지를 이어서 씁니다. `sudo apt purge atmos67`은 이것까지 지웁니다. 이미 올라간 `snd-aloop`은 재부팅할 때까지 남습니다.
+- Kodi는 시작할 때 읽은 ALSA 장치를 기억하므로, 제거한 뒤 Kodi를 다시 시작하기 전까지는 `atmos67 (AES67)`을 계속 엽니다. 그 장치가 골라져 있으면 소리 없이 `snd_pcm_writei` 입출력 오류만 납니다. 다시 시작하면 장치를 찾지 못하고 기본 장치로 재생합니다.
+- 애드온은 Kodi에서 따로 제거합니다.
+
+Vero V에서 설치, 제거, 다시 설치, purge, 새로 설치, 서비스를 끈 뒤 다시 설치를 차례로 해 보고 위와 같이 동작하는 것을 확인했습니다(2026-12-11, `kodi-extras`의 `atmos67-install-remove` 브랜치 패키지). 그 전 패키지는 제거한 뒤에도 ALSA 설정이 conffile로 남아 장치가 계속 정의돼 있었고(`aplay -L`에 보임) Kodi가 그 장치로 재생하면 입출력 오류만 났으며, 다시 설치하면 꺼 둔 서비스도 다시 켰습니다.
+
 ### 64비트 바이너리 (시험용)
 
 Vero V는 userland가 32비트(armhf)지만 커널은 arm64입니다. 그래서 userland에 기대는 것이 없는 완전 정적 aarch64 바이너리를 패키지의 `/usr/bin/atmos67` 대신 쓸 수 있습니다. 실기에서 돌지만 빠르지 않았습니다(2026-12-11, 2026-12-07에 만든 바이너리로 60초 입력: E-AC-3 JOC 5.1.2 110초, TrueHD Atmos 31.7초, TrueHD 7.1 20.7초. 32비트 패키지는 91초, 32.6초, 17.0초). arm64 Linux에서 `kodi-extras`로 다음처럼 만듭니다.
