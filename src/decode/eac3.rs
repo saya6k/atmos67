@@ -1,6 +1,8 @@
 //! E-AC-3 bursts: Atmos through OpenJOC when the stream carries usable JOC
 //! metadata, otherwise the channel bed through libavcodec.
 
+use std::time::{Duration, Instant};
+
 use super::ffmpeg::{Ffmpeg, Id, eac3_access_units};
 use super::joc::Joc;
 use crate::layout::Layout;
@@ -13,8 +15,57 @@ const GIVE_UP_AFTER: u32 = 4;
 /// How often OpenJOC is tried once given up on (about once a second).
 const RETRY_BURSTS: u32 = 32;
 
+/// OpenJOC's speed is judged over this much of its output, at 48 kHz.
+const PACE_WINDOW_FRAMES: usize = 2 * 48_000;
+/// Units decoded before the speed counts; the first ones set the session up.
+const PACE_SKIP_UNITS: u32 = 8;
+/// The largest share of real time OpenJOC may take. The decoder has other
+/// work, and its input is the player's, which stalls once it falls behind.
+const PACE_LIMIT: f64 = 0.9;
+
+/// Whether OpenJOC keeps up with real time: on a Vero V (Cortex-A55) it
+/// decodes E-AC-3 JOC at about 0.6 times real time (2026-12-11).
+struct Pace {
+    units: u32,
+    spent: Duration,
+    frames: usize,
+}
+
+impl Pace {
+    fn new() -> Self {
+        Self {
+            units: 0,
+            spent: Duration::ZERO,
+            frames: 0,
+        }
+    }
+
+    /// Records one unit that took `spent` to decode into `frames` of audio.
+    /// Returns the share of real time decoding took, when a window has passed
+    /// and that is over the limit.
+    fn record(&mut self, spent: Duration, frames: usize) -> Option<f64> {
+        self.units += 1;
+        if self.units <= PACE_SKIP_UNITS {
+            return None;
+        }
+        self.spent += spent;
+        self.frames += frames;
+        if self.frames < PACE_WINDOW_FRAMES {
+            return None;
+        }
+        let share = self.spent.as_secs_f64() / (self.frames as f64 / 48_000.0);
+        (self.spent, self.frames) = (Duration::ZERO, 0);
+        (share > PACE_LIMIT).then_some(share)
+    }
+}
+
 pub struct Eac3 {
     joc: Joc,
+    /// Interleaved channels OpenJOC puts out.
+    joc_channels: usize,
+    pace: Pace,
+    /// OpenJOC fell behind real time; the bed plays from then on.
+    too_slow: bool,
     core: Option<Ffmpeg>,
     /// Bursts in a row that OpenJOC rejected or was not offered.
     rejected: u32,
@@ -24,7 +75,10 @@ pub struct Eac3 {
 impl Eac3 {
     pub fn new(joc: Joc) -> Self {
         Self {
+            joc_channels: joc.output_info().channel_count.max(1),
             joc,
+            pace: Pace::new(),
+            too_slow: false,
             core: None,
             rejected: 0,
             scratch: Vec::new(),
@@ -55,13 +109,23 @@ impl Eac3 {
         panner: &Panner,
         out: &mut Vec<f32>,
     ) -> Result<(), String> {
-        let try_joc = self.rejected < GIVE_UP_AFTER || self.rejected.is_multiple_of(RETRY_BURSTS);
+        let try_joc =
+            !self.too_slow && (self.rejected < GIVE_UP_AFTER || self.rejected.is_multiple_of(RETRY_BURSTS));
         if try_joc {
             self.scratch.clear();
+            let started = Instant::now();
             match self.joc.decode(unit, &mut self.scratch) {
                 Ok(()) => {
                     self.rejected = 0;
                     out.extend_from_slice(&self.scratch);
+                    if let Some(share) = self.pace.record(started.elapsed(), self.scratch.len() / self.joc_channels) {
+                        eprintln!(
+                            "atmos67: Atmos decoding of this E-AC-3 stream takes {share:.1} times real time; playing its channel bed"
+                        );
+                        self.too_slow = true;
+                        // The unit OpenJOC holds back plays before the bed.
+                        self.joc.flush(out);
+                    }
                     return Ok(());
                 }
                 Err(reason) => {
@@ -101,6 +165,28 @@ mod tests {
     use super::*;
     use openjoc_api::OpenJocConfig;
     use openjoc_scene::SpeakerLayout;
+
+    /// 1536 frames, one JOC access unit, taking `ms` to decode.
+    fn units(pace: &mut Pace, count: usize, ms: u64) -> Option<f64> {
+        (0..count).filter_map(|_| pace.record(Duration::from_millis(ms), 1536)).last()
+    }
+
+    #[test]
+    fn a_decoder_slower_than_real_time_is_caught_after_a_window() {
+        let mut pace = Pace::new();
+        // 32 ms of audio a unit: 50 ms is 1.56 times real time.
+        assert_eq!(units(&mut pace, PACE_SKIP_UNITS as usize + 62, 50), None);
+        let share = units(&mut pace, 1, 50).unwrap();
+        assert!((share - 50.0 / 32.0).abs() < 1e-9, "{share}");
+    }
+
+    #[test]
+    fn a_decoder_that_keeps_up_is_left_alone() {
+        let mut pace = Pace::new();
+        // The units that set the session up may take long.
+        assert_eq!(units(&mut pace, PACE_SKIP_UNITS as usize, 1000), None);
+        assert_eq!(units(&mut pace, 1000, 20), None);
+    }
 
     #[test]
     fn a_burst_without_a_frame_is_an_error() {
