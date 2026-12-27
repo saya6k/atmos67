@@ -1448,9 +1448,9 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "secs-audio"
-version = "0.26.0"
+version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6053aa0a9c4826ab27fc15d95c7d1af0d28677db1fb19fa3c780d1dcb46e0d15"
+checksum = "633a16d66891e770d04a482fffacea0eba6a5eb43dcb465892bc8aeb2c38a0b8"
 dependencies = [
  "secs-dsp",
  "secs-types",
@@ -1460,10 +1460,11 @@ dependencies = [
 
 [[package]]
 name = "secs-camilla"
-version = "0.26.0"
+version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ff654d68cb5ea79a99e0d18f4dd30597db3449a1d290b6346c79af4e6f65d07"
+checksum = "abc5a54d6d6ffba8f166ea4a9a0a9a55499fe214287d42313c66a50c7488294c"
 dependencies = [
+ "secs-compute",
  "secs-dsp",
  "secs-graph",
  "secs-types",
@@ -1472,9 +1473,9 @@ dependencies = [
 
 [[package]]
 name = "secs-compute"
-version = "0.26.0"
+version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "59c8b4c342e80fc1052c8be7e82a47c5cd72a31ee14ead4f8d16266780e94d13"
+checksum = "27c72eef10144678dd43ac2f0350275ce2b87287e625abc0d7ddcb9d1bd44ff4"
 dependencies = [
  "rayon",
  "thiserror 2.0.21",
@@ -1482,18 +1483,18 @@ dependencies = [
 
 [[package]]
 name = "secs-dirac"
-version = "0.26.0"
+version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c09be6d4f66d08d0eb620ec13af2338c90f6cfe35c1bf48c44da56f3a0422ae8"
+checksum = "fe2587ec65bc79d0287c10ed244c3a971f41432a2e206eae8bbf4447947c4b81"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "secs-dsp"
-version = "0.26.0"
+version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "10d908f27f29db737e0c6ebc525e48eaa3f7cfafbd68ec4c368fb02cc1c3962d"
+checksum = "cb9312200a14eebd7a36bbb731de614b4e695413baffed99f3e634545a1cf65a"
 dependencies = [
  "faer",
  "faer-traits",
@@ -1507,9 +1508,9 @@ dependencies = [
 
 [[package]]
 name = "secs-engine"
-version = "0.26.0"
+version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c6fdff97641b9acfd84d33ebd1267586b799a4e194e25c4f561252b428f660f9"
+checksum = "c800d9595ccf955e52c1147cc994801617b03061b29ec14c776acd55d66e46fd"
 dependencies = [
  "faer",
  "secs-compute",
@@ -1520,11 +1521,12 @@ dependencies = [
 
 [[package]]
 name = "secs-export"
-version = "0.26.0"
+version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "693ea0c2a3a113ffeedfc4627eb0f7e565ec4076f4aa2e4e35c027aced95ac8b"
+checksum = "652da95e6a2fb59a61382839211f20cd784a304a0ef53ef95d9d12d99d07baed"
 dependencies = [
  "getrandom 0.3.4",
+ "secs-compute",
  "secs-dsp",
  "secs-engine",
  "secs-graph",
@@ -1535,9 +1537,9 @@ dependencies = [
 
 [[package]]
 name = "secs-filters"
-version = "0.26.0"
+version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0990957ac8ba31988c5912c5c1967b6a9c6ce72b203d68dca2e288358c023033"
+checksum = "46fec52e106a225a3df60ad0c9d73fdb17dddf93fde3ce5ae9f36b9c728ea63b"
 dependencies = [
  "secs-compute",
  "secs-dsp",
@@ -1550,14 +1552,15 @@ dependencies = [
 
 [[package]]
 name = "secs-graph"
-version = "0.26.0"
+version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89012917d9089038a75f4ef6b889af23da44c5c5d0ae6f3aa332bc6afe6987d6"
+checksum = "99d189ef32d0fc4a2595cc0bc059f6ae2ea7b2333473b72854384e4cf57c18b0"
 dependencies = [
  "num-bigint",
  "num-integer",
  "num-traits",
  "ryu",
+ "secs-compute",
  "secs-dsp",
  "secs-types",
  "serde",
@@ -1568,19 +1571,20 @@ dependencies = [
 
 [[package]]
 name = "secs-jos"
-version = "0.26.0"
+version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc3c8fe5147c6973f209bae025ef6a5386537206522b9914fc2e99a9d2f8066c"
+checksum = "27440dec3824c46486c1d15a63ddd0a6308ac55fb6ca481a7b0d6b4c0398d7b2"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "secs-mdat"
-version = "0.26.0"
+version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0fa79d94a29bfc2c6e45b51bd256ad4c6bb49681f8eef7d217ffadc312ac5308"
+checksum = "b3289d8460bf876f2971564ce9e493aea502fc32b2d7f87cad422a7cecb662f8"
 dependencies = [
+ "secs-compute",
  "secs-dsp",
  "secs-jos",
  "serde",
@@ -1589,9 +1593,9 @@ dependencies = [
 
 [[package]]
 name = "secs-project"
-version = "0.26.0"
+version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "495dab8a4253040a7a279067082a0a84745ac0e67e46ee4e3185b4ef6f9bf392"
+checksum = "30e926bff98783fe1f93a682d94fbab9e2d6c7339a38692f296d4cffc1501e9e"
 dependencies = [
  "ryu",
  "secs-mdat",
@@ -1602,9 +1606,9 @@ dependencies = [
 
 [[package]]
 name = "secs-rew"
-version = "0.26.0"
+version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1426fc4a6c67c556984c71c2a4a5c5061b6b35c6b2a7787c5dfc53702181b34e"
+checksum = "fd6fadf74e450b8defba0f3493a2d11402130e393c7e5c7ab5ebfb37df99f4bd"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -1615,9 +1619,9 @@ dependencies = [
 
 [[package]]
 name = "secs-service"
-version = "0.26.0"
+version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e664cc8eab5377edd8e27d2ef9e79ae1656ed7cb19b2cc9edcc24c769ab4bf3"
+checksum = "ac1da98bd32f8cf56398bb284678887abc9b81ecea5cba715a9d154a7127f011"
 dependencies = [
  "getrandom 0.3.4",
  "secs-audio",
@@ -1642,9 +1646,9 @@ dependencies = [
 
 [[package]]
 name = "secs-types"
-version = "0.26.0"
+version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac765edd6c00d0aa29453e7f97b7df575f71cfd74dafd57340d950d7e847f547"
+checksum = "b40eb7cca5f4ce3ae7bc186c110724214471787cc6d69b2a9798afdf3566ac58"
 dependencies = [
  "serde",
  "strum",
@@ -1768,9 +1772,9 @@ dependencies = [
 
 [[package]]
 name = "sound-equalization-and-correction-system-rust-api"
-version = "0.26.0"
+version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15d83c5ca492d6c75989688d8bc2d989a373271783ce1feaa8f35082f5f6e0dc"
+checksum = "9768c038d370f5c2120cc5c073607613dd20cd269cb6b2a3bff6a7e55afca610"
 dependencies = [
  "secs-audio",
  "secs-compute",
