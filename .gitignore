@@ -2,6 +2,6 @@
 /samples
 .DS_Store
 __pycache__/
-/CLAUDE.md
+/AGENTS.md
 /SPEC.md
 /tasks/
